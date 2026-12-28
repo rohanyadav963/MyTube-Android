@@ -113,6 +113,7 @@ class RoomLibraryPersistence @Inject constructor(
             watchedAtTimestamp = System.currentTimeMillis()
         )
         watchHistoryDao.upsert(entry)
+        watchHistoryDao.pruneToLatest(MAX_WATCH_HISTORY_ENTRIES)
     }
 
     override suspend fun updateWatchProgress(
@@ -129,6 +130,7 @@ class RoomLibraryPersistence @Inject constructor(
                     watchedAtTimestamp = System.currentTimeMillis()
                 )
             )
+            watchHistoryDao.pruneToLatest(MAX_WATCH_HISTORY_ENTRIES)
         } else {
             watchHistoryDao.updateProgress(
                 videoId = video.id,
@@ -137,6 +139,10 @@ class RoomLibraryPersistence @Inject constructor(
                 watchedAtTimestamp = System.currentTimeMillis()
             )
         }
+    }
+
+    companion object {
+        const val MAX_WATCH_HISTORY_ENTRIES = 200
     }
 
     override suspend fun addSearchQuery(query: String) {

@@ -76,11 +76,14 @@ private val speedOptions = listOf(1.0f, 1.25f, 1.5f, 2.0f)
 fun AccountBottomSheet(
     preferences: UserPreferences,
     isUpdatingFilters: Boolean,
+    cacheSizeBytes: Long = 0L,
+    isClearingCache: Boolean = false,
     onSignInClick: () -> Unit,
     onRefreshSessionClick: () -> Unit,
     onSignOutClick: () -> Unit,
     onToggleAdBlock: (Boolean) -> Unit,
     onUpdateFiltersClick: () -> Unit,
+    onClearCacheClick: () -> Unit = {},
     onSelectQuality: (String) -> Unit,
     onToggleAutoplay: (Boolean) -> Unit,
     onSelectSpeed: (Float) -> Unit,
@@ -186,18 +189,30 @@ fun AccountBottomSheet(
                         .padding(16.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .background(YtAccentRed),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = (preferences.accountName?.firstOrNull() ?: 'M').uppercase(),
-                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                                color = YtTextPrimary
+                        if (!preferences.accountAvatarUrl.isNullOrBlank()) {
+                            coil3.compose.AsyncImage(
+                                model = preferences.accountAvatarUrl,
+                                contentDescription = preferences.accountName ?: "Account",
+                                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(YtBackgroundTint())
                             )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(YtAccentRed),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = (preferences.accountName?.firstOrNull() ?: 'M').uppercase(),
+                                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = YtTextPrimary
+                                )
+                            }
                         }
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
@@ -287,6 +302,51 @@ fun AccountBottomSheet(
                 onToggleAdBlock = onToggleAdBlock,
                 onUpdateFiltersClick = onUpdateFiltersClick
             )
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Automatic Storage & Temp Cache Hygiene Card
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(YtSurfaceElevated)
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Cache: ${com.mytube.copy.data.cache.CacheCleanupManager.formatBytes(cacheSizeBytes)}",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = YtTextPrimary
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Auto-capped (80 MB images • 100 MB media). Keeps you signed in.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = YtTextSecondary
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                OutlinedButton(
+                    onClick = onClearCacheClick,
+                    enabled = !isClearingCache,
+                    shape = RoundedCornerShape(20.dp),
+                    border = BorderStroke(1.dp, SolidColor(YtDivider)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = YtTextPrimary)
+                ) {
+                    if (isClearingCache) {
+                        CircularProgressIndicator(
+                            color = YtAccentRed,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    } else {
+                        Text("Clear Cache", maxLines = 1, fontSize = 12.sp)
+                    }
+                }
+            }
 
             Spacer(modifier = Modifier.height(16.dp))
             HorizontalDivider(color = YtDivider, thickness = 0.5.dp)

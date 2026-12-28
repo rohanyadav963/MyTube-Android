@@ -6,6 +6,8 @@ import androidx.lifecycle.viewModelScope
 import com.mytube.copy.data.adblock.AdBlockEngine
 import com.mytube.copy.data.adblock.FilterRepository
 import com.mytube.copy.data.adblock.FilterUpdateResult
+import com.mytube.copy.data.cache.CacheCleanupManager
+import com.mytube.copy.data.cache.CacheCleanupReport
 import com.mytube.copy.data.local.preferences.UserPreferences
 import com.mytube.copy.data.local.preferences.UserPreferencesManager
 import com.mytube.copy.domain.model.FeedCategory
@@ -24,7 +26,8 @@ class AccountViewModel @Inject constructor(
     private val preferencesManager: UserPreferencesManager,
     private val adBlockEngine: AdBlockEngine,
     private val filterRepository: FilterRepository,
-    private val youtubeRepository: YouTubeRepository
+    private val youtubeRepository: YouTubeRepository,
+    private val cacheCleanupManager: CacheCleanupManager
 ) : ViewModel() {
 
     val preferences: StateFlow<UserPreferences> = preferencesManager.preferencesFlow
@@ -37,15 +40,27 @@ class AccountViewModel @Inject constructor(
     private val _isUpdatingFilters = MutableStateFlow(false)
     val isUpdatingFilters: StateFlow<Boolean> = _isUpdatingFilters.asStateFlow()
 
-    fun onGoogleLoginConnected() {
+    private val _cacheSizeBytes = MutableStateFlow(0L)
+    val cacheSizeBytes: StateFlow<Long> = _cacheSizeBytes.asStateFlow()
+
+    private val _isClearingCache = MutableStateFlow(false)
+    val isClearingCache: StateFlow<Boolean> = _isClearingCache.asStateFlow()
+
+    init {
+        refreshCacheSize()
+    }
+
+    fun onGoogleLoginConnected(accountName: String? = null, accountAvatarUrl: String? = null) {
         runCatching { CookieManager.getInstance().flush() }
         viewModelScope.launch {
             preferencesManager.setLoggedIn(
                 isLoggedIn = true,
                 accountEmail = "Google / YouTube session active",
-                accountName = "Signed In"
+                accountName = accountName?.takeIf { it.isNotBlank() } ?: "Signed In",
+                accountAvatarUrl = accountAvatarUrl?.takeIf { it.isNotBlank() }
             )
-            // Refresh personalized feeds immediately after session connects.
+            // Invalidate old guest Room cache and immediately load personalized feeds.
+            runCatching { youtubeRepository.clearHomeCache() }
             runCatching { youtubeRepository.refreshHomeFeed(FeedCategory.ALL) }
             runCatching { youtubeRepository.refreshHomeFeed(FeedCategory.SUBSCRIPTIONS) }
         }
@@ -77,8 +92,31 @@ class AccountViewModel @Inject constructor(
         }
         viewModelScope.launch {
             preferencesManager.setLoggedIn(isLoggedIn = false)
+            runCatching { youtubeRepository.clearHomeCache() }
             runCatching { youtubeRepository.refreshHomeFeed(FeedCategory.ALL) }
             onComplete()
+        }
+    }
+
+    fun refreshCacheSize() {
+        viewModelScope.launch {
+            _cacheSizeBytes.value = runCatching {
+                cacheCleanupManager.calculateCacheSizeBytes()
+            }.getOrDefault(0L)
+        }
+    }
+
+    fun clearCacheNow(onComplete: (CacheCleanupReport) -> Unit) {
+        if (_isClearingCache.value) return
+        viewModelScope.launch {
+            _isClearingCache.value = true
+            try {
+                val report = cacheCleanupManager.clearCacheManually()
+                _cacheSizeBytes.value = report.remainingCacheBytes
+                onComplete(report)
+            } finally {
+                _isClearingCache.value = false
+            }
         }
     }
 

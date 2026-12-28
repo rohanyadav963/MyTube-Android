@@ -27,6 +27,7 @@ data class UserPreferences(
     val isLoggedIn: Boolean = false,
     val accountEmail: String? = null,
     val accountName: String? = null,
+    val accountAvatarUrl: String? = null,
     val defaultPlaybackQuality: String = "Auto",
     val autoplayEnabled: Boolean = true,
     val defaultPlaybackSpeed: Float = 1.0f,
@@ -35,7 +36,8 @@ data class UserPreferences(
     val totalAdsBlocked: Long = 0L,
     val filterRuleCount: Int = 0,
     val filtersLastUpdatedMs: Long = 0L,
-    val customFilterUrl: String = ""
+    val customFilterUrl: String = "",
+    val lastCacheCleanupMs: Long = 0L
 )
 
 @Singleton
@@ -47,6 +49,7 @@ class UserPreferencesManager @Inject constructor(
         val IS_LOGGED_IN = booleanPreferencesKey("is_logged_in")
         val ACCOUNT_EMAIL = stringPreferencesKey("account_email")
         val ACCOUNT_NAME = stringPreferencesKey("account_name")
+        val ACCOUNT_AVATAR_URL = stringPreferencesKey("account_avatar_url")
         val DEFAULT_PLAYBACK_QUALITY = stringPreferencesKey("default_playback_quality")
         val AUTOPLAY_ENABLED = booleanPreferencesKey("autoplay_enabled")
         val DEFAULT_PLAYBACK_SPEED = floatPreferencesKey("default_playback_speed")
@@ -56,6 +59,7 @@ class UserPreferencesManager @Inject constructor(
         val FILTER_RULE_COUNT = intPreferencesKey("filter_rule_count")
         val FILTERS_LAST_UPDATED_MS = longPreferencesKey("filters_last_updated_ms")
         val CUSTOM_FILTER_URL = stringPreferencesKey("custom_filter_url")
+        val LAST_CACHE_CLEANUP_MS = longPreferencesKey("last_cache_cleanup_ms")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.myTubeDataStore.data
@@ -71,6 +75,7 @@ class UserPreferencesManager @Inject constructor(
                 isLoggedIn = prefs[Keys.IS_LOGGED_IN] ?: false,
                 accountEmail = prefs[Keys.ACCOUNT_EMAIL],
                 accountName = prefs[Keys.ACCOUNT_NAME],
+                accountAvatarUrl = prefs[Keys.ACCOUNT_AVATAR_URL],
                 defaultPlaybackQuality = prefs[Keys.DEFAULT_PLAYBACK_QUALITY] ?: "Auto",
                 autoplayEnabled = prefs[Keys.AUTOPLAY_ENABLED] ?: true,
                 defaultPlaybackSpeed = prefs[Keys.DEFAULT_PLAYBACK_SPEED] ?: 1.0f,
@@ -79,26 +84,38 @@ class UserPreferencesManager @Inject constructor(
                 totalAdsBlocked = prefs[Keys.TOTAL_ADS_BLOCKED] ?: 0L,
                 filterRuleCount = prefs[Keys.FILTER_RULE_COUNT] ?: 0,
                 filtersLastUpdatedMs = prefs[Keys.FILTERS_LAST_UPDATED_MS] ?: 0L,
-                customFilterUrl = prefs[Keys.CUSTOM_FILTER_URL] ?: ""
+                customFilterUrl = prefs[Keys.CUSTOM_FILTER_URL] ?: "",
+                lastCacheCleanupMs = prefs[Keys.LAST_CACHE_CLEANUP_MS] ?: 0L
             )
         }
 
     suspend fun setLoggedIn(
         isLoggedIn: Boolean,
         accountEmail: String? = null,
-        accountName: String? = null
+        accountName: String? = null,
+        accountAvatarUrl: String? = null
     ) {
         context.myTubeDataStore.edit { prefs ->
             prefs[Keys.IS_LOGGED_IN] = isLoggedIn
             if (isLoggedIn) {
                 if (!accountEmail.isNullOrBlank()) prefs[Keys.ACCOUNT_EMAIL] = accountEmail
                 if (!accountName.isNullOrBlank()) prefs[Keys.ACCOUNT_NAME] = accountName
+                if (!accountAvatarUrl.isNullOrBlank()) {
+                    prefs[Keys.ACCOUNT_AVATAR_URL] = accountAvatarUrl
+                }
                 prefs[Keys.LAST_SESSION_CHECK_MS] = System.currentTimeMillis()
             } else {
                 prefs.remove(Keys.ACCOUNT_EMAIL)
                 prefs.remove(Keys.ACCOUNT_NAME)
+                prefs.remove(Keys.ACCOUNT_AVATAR_URL)
                 prefs[Keys.LAST_SESSION_CHECK_MS] = 0L
             }
+        }
+    }
+
+    suspend fun setLastCacheCleanupMs(timestampMs: Long) {
+        context.myTubeDataStore.edit { prefs ->
+            prefs[Keys.LAST_CACHE_CLEANUP_MS] = timestampMs
         }
     }
 

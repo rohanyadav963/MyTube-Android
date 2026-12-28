@@ -165,8 +165,16 @@ private fun MyTubeAppShell(
     val playerUiState by playerViewModel.uiState.collectAsStateWithLifecycle()
     val accountPrefs by accountViewModel.preferences.collectAsStateWithLifecycle()
     val isUpdatingFilters by accountViewModel.isUpdatingFilters.collectAsStateWithLifecycle()
+    val cacheSizeBytes by accountViewModel.cacheSizeBytes.collectAsStateWithLifecycle()
+    val isClearingCache by accountViewModel.isClearingCache.collectAsStateWithLifecycle()
 
     var showAccountSheet by remember { mutableStateOf(false) }
+
+    LaunchedEffect(showAccountSheet) {
+        if (showAccountSheet) {
+            accountViewModel.refreshCacheSize()
+        }
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -183,6 +191,8 @@ private fun MyTubeAppShell(
         AccountBottomSheet(
             preferences = accountPrefs,
             isUpdatingFilters = isUpdatingFilters,
+            cacheSizeBytes = cacheSizeBytes,
+            isClearingCache = isClearingCache,
             onSignInClick = {
                 showAccountSheet = false
                 playerViewModel.minimize()
@@ -214,6 +224,12 @@ private fun MyTubeAppShell(
                             result.message
                         }
                     )
+                }
+            },
+            onClearCacheClick = {
+                accountViewModel.clearCacheNow { report ->
+                    val freed = com.mytube.copy.data.cache.CacheCleanupManager.formatBytes(report.freedBytes)
+                    showMessage("Cache cleared ($freed freed)")
                 }
             },
             onSelectQuality = { quality ->
@@ -291,6 +307,8 @@ private fun MyTubeAppShell(
                 HomeScreen(
                     bottomContentPadding = totalBottomPadding,
                     isLoggedIn = accountPrefs.isLoggedIn,
+                    accountName = accountPrefs.accountName,
+                    accountAvatarUrl = accountPrefs.accountAvatarUrl,
                     onAccountClick = { showAccountSheet = true },
                     onVideoClick = { video -> playerViewModel.playVideo(video) },
                     onSearchClick = { navController.navigate(AppRoutes.SEARCH) },
@@ -302,6 +320,8 @@ private fun MyTubeAppShell(
                 SubscriptionsScreen(
                     bottomContentPadding = totalBottomPadding,
                     isLoggedIn = accountPrefs.isLoggedIn,
+                    accountName = accountPrefs.accountName,
+                    accountAvatarUrl = accountPrefs.accountAvatarUrl,
                     onAccountClick = { showAccountSheet = true },
                     onVideoClick = { video -> playerViewModel.playVideo(video) },
                     onSearchClick = { navController.navigate(AppRoutes.SEARCH) },
@@ -314,6 +334,7 @@ private fun MyTubeAppShell(
                     bottomContentPadding = totalBottomPadding,
                     isLoggedIn = accountPrefs.isLoggedIn,
                     accountName = accountPrefs.accountName,
+                    accountAvatarUrl = accountPrefs.accountAvatarUrl,
                     onAccountClick = { showAccountSheet = true },
                     onVideoClick = { video -> playerViewModel.playVideo(video) },
                     onSearchClick = { navController.navigate(AppRoutes.SEARCH) }
@@ -343,9 +364,10 @@ private fun MyTubeAppShell(
                 popExitTransition = { slideOutVertically(targetOffsetY = { it / 3 }) + fadeOut() }
             ) {
                 GoogleLoginScreen(
-                    onLoginSuccess = {
-                        accountViewModel.onGoogleLoginConnected()
-                        showMessage("Account connected")
+                    onLoginSuccess = { name, avatarUrl ->
+                        accountViewModel.onGoogleLoginConnected(name, avatarUrl)
+                        val label = name?.takeIf { it.isNotBlank() }?.let { "Signed in as $it" } ?: "Account connected"
+                        showMessage(label)
                         navController.popBackStack()
                     },
                     onClose = { navController.popBackStack() }

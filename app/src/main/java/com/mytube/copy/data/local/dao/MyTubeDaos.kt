@@ -23,8 +23,26 @@ interface CachedVideoDao {
     @Query("SELECT COUNT(*) FROM cached_videos WHERE category = :category")
     suspend fun countByCategory(category: String): Int
 
+    @Query("SELECT COALESCE(MAX(positionIndex), -1) FROM cached_videos WHERE category = :category")
+    suspend fun getMaxPositionIndex(category: String): Int
+
     @Query("DELETE FROM cached_videos WHERE category = :category")
     suspend fun deleteByCategory(category: String)
+
+    @Query("DELETE FROM cached_videos")
+    suspend fun clearAll()
+
+    @Query(
+        """
+        DELETE FROM cached_videos
+        WHERE videoId NOT IN (
+            SELECT videoId FROM cached_videos
+            ORDER BY cachedAtTimestamp DESC
+            LIMIT :maxEntries
+        )
+        """
+    )
+    suspend fun pruneToLatest(maxEntries: Int = 100)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(videos: List<CachedVideoEntity>)
@@ -62,6 +80,18 @@ interface WatchHistoryDao {
         totalDurationMs: Long,
         watchedAtTimestamp: Long
     )
+
+    @Query(
+        """
+        DELETE FROM watch_history
+        WHERE videoId NOT IN (
+            SELECT videoId FROM watch_history
+            ORDER BY watchedAtTimestamp DESC
+            LIMIT :maxEntries
+        )
+        """
+    )
+    suspend fun pruneToLatest(maxEntries: Int = 200)
 
     @Query("DELETE FROM watch_history")
     suspend fun clearAll()
