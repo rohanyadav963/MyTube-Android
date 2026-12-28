@@ -23,11 +23,12 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 @HiltViewModel
-class PlayerViewModel internal constructor(
+class PlayerViewModel private constructor(
     private val repository: YouTubeRepository,
     val libraryStore: UserLibraryStore,
     private val playerEngine: PlayerEngine,
-    private val preferencesManager: UserPreferencesManager?
+    private val preferencesManager: UserPreferencesManager?,
+    @Suppress("UNUSED_PARAMETER") testMarker: Boolean
 ) : ViewModel() {
 
     @Inject
@@ -40,7 +41,8 @@ class PlayerViewModel internal constructor(
         repository = repository,
         libraryStore = libraryStore,
         playerEngine = playerEngine,
-        preferencesManager = preferencesManager as UserPreferencesManager?
+        preferencesManager = preferencesManager,
+        testMarker = false
     )
 
     /** Convenience constructor for JVM unit tests without Android DataStore Context. */
@@ -52,7 +54,8 @@ class PlayerViewModel internal constructor(
         repository = repository,
         libraryStore = libraryStore,
         playerEngine = playerEngine,
-        preferencesManager = null
+        preferencesManager = null,
+        testMarker = true
     )
 
     private val _uiState = MutableStateFlow(PlayerUiState())

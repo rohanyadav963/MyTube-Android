@@ -26,6 +26,12 @@ A high-performance personal Android video streaming app built with **Kotlin**, *
   - Single-tap controls with Autoplay, Captions, Quality (`Auto`/`1080p`/`720p`/`480p`), Speed (`0.5x`–`2.0x`), PiP, and Fullscreen rotation
   - System PiP with `Play/Pause` and `Next` `RemoteAction` controls + `MediaSession`
 
+## Phase 2 Highlights (Local-First & Auth Sync)
+- **Room Database (`MyTubeDatabase`)**: Persistent tables for `cached_videos`, `watch_history` (with `lastPlaybackPositionMs` / `totalDurationMs`), `saved_playlists` (`WATCH_LATER`, `LIKED`), `subscribed_channels`, and `search_history`
+- **Stale-While-Revalidate (`CachingYouTubeRepositoryImpl`)**: Instant 0ms cold-start feed emissions from Room `Flow` while refreshing quietly in the background without flicker
+- **Jetpack DataStore (`UserPreferencesManager`)**: Persists `isLoggedIn`, account display metadata, `defaultPlaybackQuality`, `autoplayEnabled`, and `defaultPlaybackSpeed`
+- **Google Account Login (`AccountBottomSheet` & `GoogleLoginScreen`)**: Interactive `WebView` with Mobile Chrome `User-Agent`, JS/DOM Storage, automatic YouTube session cookie detection (`SID`, `HSID`, `SSID`, `SAPISID`), `CookieManager.flush()`, refresh check, and clean sign-out
+
 ## Build & Test
 ```bash
 ./gradlew assembleDebug

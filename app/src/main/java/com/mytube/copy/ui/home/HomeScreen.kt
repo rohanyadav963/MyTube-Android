@@ -46,7 +46,6 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mytube.copy.domain.model.VideoItem
-import com.mytube.copy.ui.components.AccountDialog
 import com.mytube.copy.ui.components.CategoryChipsRow
 import com.mytube.copy.ui.components.MyTubeLogo
 import com.mytube.copy.ui.components.ShimmerVideoCard

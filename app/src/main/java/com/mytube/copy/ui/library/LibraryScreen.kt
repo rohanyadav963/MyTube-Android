@@ -53,7 +53,6 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.mytube.copy.domain.model.VideoItem
-import com.mytube.copy.ui.components.AccountDialog
 import com.mytube.copy.ui.components.CompactHorizontalVideoCard
 import com.mytube.copy.ui.theme.YtAccentRed
 import com.mytube.copy.ui.theme.YtBackground
