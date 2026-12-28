@@ -11,15 +11,21 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.session.MediaSession
 import com.mytube.copy.domain.model.StreamData
 import com.mytube.copy.domain.model.VideoItem
 
 /**
- * Media3 ExoPlayer + MediaSession wrapper built strictly on ApplicationContext
- * so Activity configuration changes never leak video decoders or windows.
+ * Media3 ExoPlayer + MediaSession wrapper built strictly on ApplicationContext.
+ * Supports captured HTTP headers (`User-Agent`, `Referer`, `Cookie`), DASH/adaptive
+ * separate video+audio merging via [MergingMediaSource], and HTTP 403 error detection
+ * for automatic stream re-sniff recovery.
  */
 @OptIn(UnstableApi::class)
 class Media3PlayerEngine(
@@ -64,11 +70,17 @@ class Media3PlayerEngine(
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            val is403 = isHttp403Error(error)
             eventCallback?.invoke(
                 snapshot().copy(
                     isBuffering = false,
                     isPlaying = false,
-                    errorMessage = error.localizedMessage ?: "Playback error"
+                    errorMessage = if (is403) {
+                        "Refreshing expired stream link..."
+                    } else {
+                        error.localizedMessage ?: "Playback error"
+                    },
+                    isHttp403 = is403
                 )
             )
         }
@@ -86,22 +98,64 @@ class Media3PlayerEngine(
     }
 
     override fun load(video: VideoItem, streamData: StreamData, autoPlay: Boolean) {
-        val mediaItem = MediaItem.Builder()
-            .setMediaId(video.id)
-            .setUri(Uri.parse(streamData.videoUrl))
-            .setMediaMetadata(
-                MediaMetadata.Builder()
-                    .setTitle(video.title)
-                    .setArtist(video.channelName)
-                    .setArtworkUri(Uri.parse(video.thumbnailUrl))
-                    .build()
-            )
+        val dataSourceFactory = buildHttpDataSourceFactory(streamData.requestHeaders)
+        val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
+
+        val metadata = MediaMetadata.Builder()
+            .setTitle(video.title)
+            .setArtist(video.channelName)
+            .setArtworkUri(Uri.parse(video.thumbnailUrl))
             .build()
 
-        exoPlayer.setMediaItem(mediaItem)
+        val videoItem = MediaItem.Builder()
+            .setMediaId(video.id)
+            .setUri(Uri.parse(streamData.videoUrl))
+            .setMediaMetadata(metadata)
+            .build()
+
+        val audioUrl = streamData.audioUrl
+        if (!audioUrl.isNullOrBlank()) {
+            val videoSource = mediaSourceFactory.createMediaSource(videoItem)
+            val audioSource = mediaSourceFactory.createMediaSource(
+                MediaItem.fromUri(Uri.parse(audioUrl))
+            )
+            exoPlayer.setMediaSource(MergingMediaSource(videoSource, audioSource))
+        } else {
+            exoPlayer.setMediaSource(mediaSourceFactory.createMediaSource(videoItem))
+        }
+
         exoPlayer.prepare()
         exoPlayer.playWhenReady = autoPlay
         emitSnapshot()
+    }
+
+    private fun buildHttpDataSourceFactory(
+        headers: Map<String, String>
+    ): DefaultHttpDataSource.Factory {
+        val factory = DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(12_000)
+            .setReadTimeoutMs(20_000)
+
+        headers["User-Agent"]?.takeIf { it.isNotBlank() }?.let { ua ->
+            factory.setUserAgent(ua)
+        }
+        if (headers.isNotEmpty()) {
+            factory.setDefaultRequestProperties(headers)
+        }
+        return factory
+    }
+
+    private fun isHttp403Error(error: PlaybackException): Boolean {
+        var cause: Throwable? = error.cause
+        while (cause != null) {
+            if (cause is HttpDataSource.InvalidResponseCodeException && cause.responseCode == 403) {
+                return true
+            }
+            cause = cause.cause
+        }
+        return error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS &&
+            error.message?.contains("403") == true
     }
 
     override fun play() {

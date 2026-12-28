@@ -35,7 +35,7 @@ class SubscriptionsViewModel @Inject constructor(
     private val isLoading = MutableStateFlow(true)
 
     val uiState: StateFlow<SubscriptionsUiState> = combine(
-        repository.observeHomeFeed(FeedCategory.ALL),
+        repository.observeHomeFeed(FeedCategory.SUBSCRIPTIONS),
         allChannels,
         selectedChannelId,
         libraryStore.state,
@@ -43,7 +43,6 @@ class SubscriptionsViewModel @Inject constructor(
     ) { videos, channels, selectedId, library, loading ->
         val subscribed = channels.filter { it.id in library.subscribedChannelIds }
         val filteredVideos = videos
-            .filter { it.channelId in library.subscribedChannelIds }
             .filter { it.id !in library.hiddenVideoIds }
             .filter { selectedId == null || it.channelId == selectedId }
             .sortedByDescending { it.publishedTimestamp }
@@ -83,7 +82,7 @@ class SubscriptionsViewModel @Inject constructor(
             isLoading.value = true
             try {
                 allChannels.value = repository.getChannels()
-                repository.refreshHomeFeed(FeedCategory.ALL)
+                repository.refreshHomeFeed(FeedCategory.SUBSCRIPTIONS)
             } finally {
                 isLoading.value = false
             }

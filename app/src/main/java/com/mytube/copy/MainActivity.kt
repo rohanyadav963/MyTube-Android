@@ -46,6 +46,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.mytube.copy.data.scraper.HeadlessYouTubeEngine
 import com.mytube.copy.domain.model.PlayerState
 import com.mytube.copy.ui.account.AccountBottomSheet
 import com.mytube.copy.ui.account.AccountViewModel
@@ -67,12 +68,16 @@ import com.mytube.copy.ui.theme.YtSurfaceElevated
 import com.mytube.copy.ui.theme.YtTextPrimary
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.launch
+import javax.inject.Inject
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
 
     private val playerViewModel: PlayerViewModel by viewModels()
     private val accountViewModel: AccountViewModel by viewModels()
+
+    @Inject
+    lateinit var headlessYouTubeEngine: HeadlessYouTubeEngine
 
     private val pipReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -87,6 +92,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        headlessYouTubeEngine.attachHost(this)
 
         val filter = IntentFilter(PipHelper.ACTION_PIP_CONTROL)
         ContextCompat.registerReceiver(
@@ -137,6 +143,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        headlessYouTubeEngine.detachHost(this)
         try {
             unregisterReceiver(pipReceiver)
         } catch (_: IllegalArgumentException) {

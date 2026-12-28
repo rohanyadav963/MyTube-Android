@@ -67,7 +67,9 @@ class PlayerViewModel private constructor(
     private val historyStack = ArrayDeque<VideoItem>()
     private var loadJob: Job? = null
     private var progressJob: Job? = null
+    private var recoveryJob: Job? = null
     private var lastSavedProgressMs = -1L
+    private var streamRecoveryAttempts = 0
 
     init {
         preferencesManager?.let { prefs ->
@@ -96,6 +98,10 @@ class PlayerViewModel private constructor(
                     errorMessage = event.errorMessage
                 )
             }
+            if (event.isHttp403) {
+                recoverExpiredStream()
+                return@setListener
+            }
             if (event.isPlaying) {
                 startProgressTicker()
             } else {
@@ -104,6 +110,42 @@ class PlayerViewModel private constructor(
             }
             if (event.ended && _uiState.value.autoplayEnabled && _uiState.value.playerState != PlayerState.HIDDEN) {
                 playNext()
+            }
+        }
+    }
+
+    private fun recoverExpiredStream() {
+        val video = _uiState.value.currentVideo ?: return
+        if (streamRecoveryAttempts >= MAX_STREAM_RECOVERY_ATTEMPTS) {
+            _uiState.update {
+                it.copy(
+                    isBuffering = false,
+                    errorMessage = "Stream expired. Tap to retry."
+                )
+            }
+            return
+        }
+        streamRecoveryAttempts++
+        val resumeMs = _uiState.value.currentPositionMs.takeIf { it > 0L }
+            ?: libraryStore.getLastPlaybackPositionMs(video.id)
+
+        recoveryJob?.cancel()
+        recoveryJob = viewModelScope.launch {
+            _uiState.update { it.copy(isBuffering = true, errorMessage = null) }
+            try {
+                val freshStream = repository.getStreamData(video.id)
+                _uiState.update { it.copy(streamData = freshStream) }
+                playerEngine.load(video, freshStream, autoPlay = true)
+                if (!video.isLive && resumeMs > 1_000L) {
+                    playerEngine.seekTo(resumeMs)
+                }
+            } catch (t: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        isBuffering = false,
+                        errorMessage = t.message ?: "Failed to refresh stream. Tap to retry."
+                    )
+                }
             }
         }
     }
@@ -121,6 +163,8 @@ class PlayerViewModel private constructor(
         }
 
         lastSavedProgressMs = -1L
+        streamRecoveryAttempts = 0
+        recoveryJob?.cancel()
         val resumeMs = libraryStore.getLastPlaybackPositionMs(video.id)
         libraryStore.recordWatched(video)
 
@@ -410,7 +454,12 @@ class PlayerViewModel private constructor(
         persistCurrentProgress(force = true)
         loadJob?.cancel()
         progressJob?.cancel()
+        recoveryJob?.cancel()
         playerEngine.release()
         super.onCleared()
+    }
+
+    companion object {
+        const val MAX_STREAM_RECOVERY_ATTEMPTS = 2
     }
 }

@@ -11,7 +11,8 @@ data class PlaybackEventSnapshot(
     val currentPositionMs: Long = 0L,
     val bufferedPositionMs: Long = 0L,
     val ended: Boolean = false,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val isHttp403: Boolean = false
 )
 
 interface PlayerEngine {
