@@ -1,0 +1,75 @@
+name: Android Build & Release
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+
+      - name: Run unit tests
+        run: ./gradlew testDebugUnitTest --no-daemon
+
+      - name: Build Debug APK
+        run: ./gradlew assembleDebug --no-daemon
+
+      - name: Prepare APK filename
+        id: apk
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            VERSION="${GITHUB_REF#refs/tags/}"
+          else
+            VERSION="main-${GITHUB_SHA::7}"
+          fi
+          OUT_NAME="MyTube-${VERSION}-debug.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "app/build/outputs/apk/debug/${OUT_NAME}"
+          echo "name=${OUT_NAME}" >> "$GITHUB_OUTPUT"
+          echo "path=app/build/outputs/apk/debug/${OUT_NAME}" >> "$GITHUB_OUTPUT"
+          echo "sha256=$(sha256sum "app/build/outputs/apk/debug/${OUT_NAME}" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+
+      - name: Upload APK workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MyTube-debug-apk
+          path: ${{ steps.apk.outputs.path }}
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "MyTube ${{ github.ref_name }}"
+          generate_release_notes: true
+          files: ${{ steps.apk.outputs.path }}
+          body: |
+            Automated Android debug build for **MyTube ${{ github.ref_name }}**.
+
+            - **File:** `${{ steps.apk.outputs.name }}`
+            - **SHA-256:** `${{ steps.apk.outputs.sha256 }}`
+            - **Package:** `com.mytube.app`
+            - **Min SDK:** 26 (Android 8.0+)
+            - **Target SDK:** 35 (Android 15)
