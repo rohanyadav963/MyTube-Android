@@ -49,11 +49,15 @@ class PlayerViewModel @Inject constructor(
                     errorMessage = event.errorMessage
                 )
             }
+            if (event.isPlaying) {
+                startProgressTicker()
+            } else {
+                progressJob?.cancel()
+            }
             if (event.ended && _uiState.value.autoplayEnabled && _uiState.value.playerState != PlayerState.HIDDEN) {
                 playNext()
             }
         }
-        startProgressTicker()
     }
 
     fun playVideo(video: VideoItem, pushToBackStack: Boolean = true) {
@@ -233,6 +237,7 @@ class PlayerViewModel @Inject constructor(
 
     fun dismiss() {
         loadJob?.cancel()
+        progressJob?.cancel()
         playerEngine.stopAndClear()
         historyStack.clear()
         _uiState.update {
@@ -283,27 +288,26 @@ class PlayerViewModel @Inject constructor(
     }
 
     private fun startProgressTicker() {
-        progressJob?.cancel()
+        if (progressJob?.isActive == true) return
         progressJob = viewModelScope.launch {
-            while (true) {
+            while (_uiState.value.playerState != PlayerState.HIDDEN && _uiState.value.isPlaying) {
                 delay(250)
                 val current = _uiState.value
-                if (current.playerState != PlayerState.HIDDEN && current.isPlaying) {
-                    val snap = playerEngine.snapshot()
-                    _uiState.update {
-                        it.copy(
-                            currentPositionMs = snap.currentPositionMs,
-                            bufferedPositionMs = snap.bufferedPositionMs,
-                            durationMs = if (snap.durationMs > 0L) snap.durationMs else it.durationMs
-                        )
-                    }
-                    val video = current.currentVideo
-                    if (video != null && !video.isLive && snap.durationMs > 0L) {
-                        val progress = snap.currentPositionMs.toFloat() / snap.durationMs.toFloat()
-                        if (kotlin.math.abs(progress - lastSavedProgress) >= 0.02f) {
-                            lastSavedProgress = progress
-                            libraryStore.updateWatchProgress(video.id, progress)
-                        }
+                if (current.playerState == PlayerState.HIDDEN || !current.isPlaying) break
+                val snap = playerEngine.snapshot()
+                _uiState.update {
+                    it.copy(
+                        currentPositionMs = snap.currentPositionMs,
+                        bufferedPositionMs = snap.bufferedPositionMs,
+                        durationMs = if (snap.durationMs > 0L) snap.durationMs else it.durationMs
+                    )
+                }
+                val video = current.currentVideo
+                if (video != null && !video.isLive && snap.durationMs > 0L) {
+                    val progress = snap.currentPositionMs.toFloat() / snap.durationMs.toFloat()
+                    if (kotlin.math.abs(progress - lastSavedProgress) >= 0.02f) {
+                        lastSavedProgress = progress
+                        libraryStore.updateWatchProgress(video.id, progress)
                     }
                 }
             }

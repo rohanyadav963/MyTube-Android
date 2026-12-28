@@ -1,0 +1,33 @@
+# MyTube (Android) — Phase 1
+
+A high-performance personal Android video streaming app built with **Kotlin**, **Jetpack Compose (Material 3)**, **Clean Architecture (MVVM)**, **Hilt**, **Coil 3**, and **AndroidX Media3 (ExoPlayer)**.
+
+## Phase 1 Highlights
+- **True YouTube Dark Mode UI** (`#0F0F0F` background, `#272727` elevated surfaces/chips, `#FF0033` accent)
+- **Clean Architecture + Hilt DI**
+  - `domain/model/`: `VideoItem`, `CommentItem`, `StreamData`, `ChannelItem`, `PlayerState`, `FeedCategory`
+  - `domain/repository/`: `YouTubeRepository`
+  - `data/repository/`: `MockYouTubeRepositoryImpl` with 24 rich mock videos across Tech, Gaming, Music, Podcasts, and Live backed by public HLS/DASH/MP4 sample streams
+- **Core Navigation & Screens**
+  - **Home**: Collapsing top bar, sticky category filter chips with `animateItem()`, pull-to-refresh, shimmer skeletons, 16:9 Coil thumbnails with duration/`LIVE` badge & watch progress bar, 3-dot overflow menu
+  - **Subscriptions**: Horizontal channel avatar strip with unread dots & filtered feed
+  - **You / Library**: Reactive Watch History, Watch Later, and Liked Videos playlists
+  - **Search**: Auto-focused search bar, recent history management, matching channel cards + video results
+  - **Watch Page**: Expandable Description bottom sheet, Subscribe toggle with haptics, Like/Dislike pill, Share/Save/Speed actions, Comments preview + interactive Comments bottom sheet with composer, Up Next feed
+- **Media3 ExoPlayer Overlay & Gestures**
+  - Single reusable `TextureView` `PlayerView` morphed seamlessly between Expanded, Fullscreen, Draggable Mini-Player, and Picture-in-Picture (PiP)
+  - Double-tap left/right seek (`-10s` / `+10s`) with ripple indicator
+  - Vertical swipe left/right in fullscreen for brightness & volume HUD bars
+  - Long-press anywhere for temporary `2.0x` playback speed pill
+  - Single-tap controls with Autoplay, Captions, Quality (`Auto`/`1080p`/`720p`/`480p`), Speed (`0.5x`–`2.0x`), PiP, and Fullscreen rotation
+  - System PiP with `Play/Pause` and `Next` `RemoteAction` controls + `MediaSession`
+
+## Build & Test
+```bash
+./gradlew assembleDebug
+./gradlew testDebugUnitTest
+```
+
+### Requirements
+- Android Studio Ladybug / newer (or JDK 17+)
+- Android SDK 35 (`compileSdk = 35`, `minSdk = 26`, `targetSdk = 35`)
