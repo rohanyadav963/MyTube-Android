@@ -2,6 +2,10 @@
 
 A high-performance personal Android video streaming app built with **Kotlin**, **Jetpack Compose (Material 3)**, **Clean Architecture (MVVM)**, **Hilt**, **Coil 3**, and **AndroidX Media3 (ExoPlayer)**.
 
+## App Identity
+- **`applicationId` / `namespace`:** `com.mytube.copy` *(installs independently alongside `com.mytube.player` — keep this for all future builds)*
+- **Visible App Name (`app_name`):** `MyTube`
+
 ## Phase 1 Highlights
 - **True YouTube Dark Mode UI** (`#0F0F0F` background, `#272727` elevated surfaces/chips, `#FF0033` accent)
 - **Clean Architecture + Hilt DI**

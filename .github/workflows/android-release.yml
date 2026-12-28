@@ -70,6 +70,6 @@ jobs:
 
             - **File:** `${{ steps.apk.outputs.name }}`
             - **SHA-256:** `${{ steps.apk.outputs.sha256 }}`
-            - **Package:** `com.mytube.app`
+            - **Package:** `com.mytube.copy`
             - **Min SDK:** 26 (Android 8.0+)
             - **Target SDK:** 35 (Android 15)

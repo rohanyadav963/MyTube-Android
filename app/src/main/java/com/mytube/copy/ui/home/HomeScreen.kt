@@ -1,0 +1,213 @@
+package com.mytube.copy.ui.home
+
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.mytube.copy.domain.model.VideoItem
+import com.mytube.copy.ui.components.AccountDialog
+import com.mytube.copy.ui.components.CategoryChipsRow
+import com.mytube.copy.ui.components.MyTubeLogo
+import com.mytube.copy.ui.components.ShimmerVideoCard
+import com.mytube.copy.ui.components.VideoCard
+import com.mytube.copy.ui.theme.YtAccentRed
+import com.mytube.copy.ui.theme.YtBackground
+import com.mytube.copy.ui.theme.YtSurfaceElevated
+import com.mytube.copy.ui.theme.YtTextPrimary
+import com.mytube.copy.ui.theme.YtTextSecondary
+import com.mytube.copy.ui.util.FormatUtils
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@Composable
+fun HomeScreen(
+    bottomContentPadding: Dp,
+    onVideoClick: (VideoItem) -> Unit,
+    onSearchClick: () -> Unit,
+    onShowMessage: (String) -> Unit,
+    viewModel: HomeViewModel = hiltViewModel()
+) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val libraryState by viewModel.libraryState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
+    val pullState = rememberPullToRefreshState()
+    val listState = rememberLazyListState()
+    var showAccountDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(uiState.selectedCategory) {
+        if (!uiState.isLoading) {
+            listState.scrollToItem(0)
+        }
+    }
+
+    if (showAccountDialog) {
+        AccountDialog(onDismiss = { showAccountDialog = false })
+    }
+
+    Scaffold(
+        modifier = Modifier
+            .fillMaxSize()
+            .nestedScroll(scrollBehavior.nestedScrollConnection),
+        containerColor = YtBackground,
+        topBar = {
+            TopAppBar(
+                title = { MyTubeLogo() },
+                scrollBehavior = scrollBehavior,
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = YtBackground,
+                    scrolledContainerColor = YtBackground
+                ),
+                actions = {
+                    IconButton(onClick = onSearchClick) {
+                        Icon(
+                            imageVector = Icons.Outlined.Search,
+                            contentDescription = "Search",
+                            tint = YtTextPrimary
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .padding(end = 12.dp, start = 4.dp)
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(YtAccentRed)
+                            .clickable { showAccountDialog = true },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "M",
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = YtTextPrimary
+                        )
+                    }
+                }
+            )
+        }
+    ) { innerPadding ->
+        PullToRefreshBox(
+            isRefreshing = uiState.isRefreshing,
+            onRefresh = viewModel::refresh,
+            state = pullState,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = innerPadding.calculateTopPadding()),
+            indicator = {
+                PullToRefreshDefaults.Indicator(
+                    state = pullState,
+                    isRefreshing = uiState.isRefreshing,
+                    containerColor = YtSurfaceElevated,
+                    color = YtTextPrimary,
+                    modifier = Modifier.align(Alignment.TopCenter)
+                )
+            }
+        ) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = bottomContentPadding + 16.dp)
+            ) {
+                stickyHeader(key = "category_chips") {
+                    CategoryChipsRow(
+                        categories = uiState.categories,
+                        selectedCategory = uiState.selectedCategory,
+                        onCategorySelected = viewModel::selectCategory
+                    )
+                }
+
+                if (uiState.isLoading) {
+                    items(4, key = { "shimmer_$it" }) {
+                        ShimmerVideoCard()
+                    }
+                } else if (uiState.videos.isEmpty()) {
+                    item(key = "empty") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 64.dp, horizontal = 24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = uiState.errorMessage ?: "No videos in this category yet.",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = YtTextPrimary
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "Pull down to refresh or pick another filter chip.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = YtTextSecondary
+                            )
+                        }
+                    }
+                } else {
+                    items(
+                        items = uiState.videos,
+                        key = { it.id }
+                    ) { video ->
+                        val isSaved = libraryState.watchLaterVideos.any { it.id == video.id }
+                        VideoCard(
+                            video = video,
+                            isSavedToWatchLater = isSaved,
+                            onClick = { onVideoClick(video) },
+                            onToggleWatchLater = {
+                                val added = viewModel.toggleWatchLater(video)
+                                onShowMessage(
+                                    if (added) "Saved to Watch Later" else "Removed from Watch Later"
+                                )
+                            },
+                            onShare = { FormatUtils.shareVideo(context, video) },
+                            onNotInterested = {
+                                viewModel.markNotInterested(video.id)
+                                onShowMessage("Video hidden from feed")
+                            },
+                            modifier = Modifier.animateItem()
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

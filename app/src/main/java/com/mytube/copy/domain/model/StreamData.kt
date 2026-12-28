@@ -1,0 +1,9 @@
+package com.mytube.copy.domain.model
+
+data class StreamData(
+    val videoId: String,
+    val videoUrl: String,
+    val audioUrl: String? = null,
+    val qualities: List<String> = listOf("1080p", "720p", "480p"),
+    val captionsAvailable: Boolean = false
+)

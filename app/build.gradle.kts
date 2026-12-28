@@ -7,11 +7,13 @@ plugins {
 }
 
 android {
-    namespace = "com.mytube.app"
+    // Keep namespace and applicationId as com.mytube.copy for all future builds
+    // so this app installs independently alongside com.mytube.player.
+    namespace = "com.mytube.copy"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.mytube.app"
+        applicationId = "com.mytube.copy"
         minSdk = 26
         targetSdk = 35
         versionCode = 1
