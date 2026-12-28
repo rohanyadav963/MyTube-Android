@@ -12,15 +12,18 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.session.MediaSession
+import com.mytube.copy.data.scraper.InnertubeStreamResolver
 import com.mytube.copy.domain.model.StreamData
 import com.mytube.copy.domain.model.VideoItem
 import com.mytube.copy.ui.account.SessionCookieUtils
@@ -28,10 +31,11 @@ import com.mytube.copy.ui.account.SessionCookieUtils
 /**
  * Media3 ExoPlayer + MediaSession wrapper built strictly on ApplicationContext.
  *
- * Uses streaming-only memory buffers via [DefaultLoadControl] (no unbounded temp files),
- * attaches `User-Agent`, `Referer`, and `Cookie` headers (with `CookieManager` fallback),
- * uses [ProgressiveMediaSource] for muxed MP4 streams and [MergingMediaSource] for
- * compatible H.264/AAC pairs, and reports playback errors cleanly for auto-recovery.
+ * Supports:
+ * - Native HLS (`hlsManifestUrl` `.m3u8`) via [HlsMediaSource] (iOS Innertube client)
+ * - Direct H.264/AVC1 MP4 + AAC MP4 via [MergingMediaSource] (ANDROID_VR Innertube client)
+ * - Muxed MP4 (`itag=18/22`) via [ProgressiveMediaSource]
+ * - Preserves exact Innertube client `User-Agent` without injecting conflicting browser headers.
  */
 @OptIn(UnstableApi::class)
 class Media3PlayerEngine(
@@ -70,11 +74,28 @@ class Media3PlayerEngine(
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            Log.i(TAG, "isPlaying=$isPlaying posMs=${exoPlayer.currentPosition}")
             emitSnapshot()
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
+            val label = when (playbackState) {
+                Player.STATE_IDLE -> "STATE_IDLE"
+                Player.STATE_BUFFERING -> "STATE_BUFFERING"
+                Player.STATE_READY -> "STATE_READY"
+                Player.STATE_ENDED -> "STATE_ENDED"
+                else -> "STATE_$playbackState"
+            }
+            Log.i(TAG, "playbackState=$label durationMs=${exoPlayer.duration} posMs=${exoPlayer.currentPosition}")
             emitSnapshot(ended = playbackState == Player.STATE_ENDED)
+        }
+
+        override fun onVideoSizeChanged(videoSize: VideoSize) {
+            Log.i(TAG, "onVideoSizeChanged width=${videoSize.width} height=${videoSize.height}")
+        }
+
+        override fun onRenderedFirstFrame() {
+            Log.i(TAG, "onRenderedFirstFrame posMs=${exoPlayer.currentPosition}")
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -84,11 +105,7 @@ class Media3PlayerEngine(
                 snapshot().copy(
                     isBuffering = false,
                     isPlaying = false,
-                    errorMessage = if (is403) {
-                        "Retrying stream..."
-                    } else {
-                        "Retrying stream..."
-                    },
+                    errorMessage = "Retrying stream...",
                     isHttp403 = is403,
                     isPlaybackError = true
                 )
@@ -109,8 +126,12 @@ class Media3PlayerEngine(
 
     override fun load(video: VideoItem, streamData: StreamData, autoPlay: Boolean) {
         try {
+            val clientTag = streamData.requestHeaders[InnertubeStreamResolver.HEADER_INNERTUBE_CLIENT] ?: "WEB"
+            Log.i(TAG, "load videoId=${video.id} client=$clientTag hasAudio=${!streamData.audioUrl.isNullOrBlank()} hls=${streamData.videoUrl.contains(".m3u8", ignoreCase = true)}")
+
             val dataSourceFactory = buildHttpDataSourceFactory(streamData.requestHeaders)
             val progressiveFactory = ProgressiveMediaSource.Factory(dataSourceFactory)
+            val hlsFactory = HlsMediaSource.Factory(dataSourceFactory)
             val adaptiveFactory = DefaultMediaSourceFactory(dataSourceFactory)
 
             val metadata = MediaMetadata.Builder()
@@ -127,18 +148,19 @@ class Media3PlayerEngine(
 
             val audioUrl = streamData.audioUrl
             if (!audioUrl.isNullOrBlank()) {
-                val videoSource = adaptiveFactory.createMediaSource(videoItem)
-                val audioSource = adaptiveFactory.createMediaSource(
+                val videoSource = progressiveFactory.createMediaSource(videoItem)
+                val audioSource = progressiveFactory.createMediaSource(
                     MediaItem.fromUri(Uri.parse(audioUrl))
                 )
                 exoPlayer.setMediaSource(MergingMediaSource(videoSource, audioSource))
             } else {
-                val isHlsOrDash = streamData.videoUrl.contains(".m3u8", ignoreCase = true) ||
-                    streamData.videoUrl.contains(".mpd", ignoreCase = true)
-                val source = if (isHlsOrDash) {
-                    adaptiveFactory.createMediaSource(videoItem)
-                } else {
-                    progressiveFactory.createMediaSource(videoItem)
+                val isHls = streamData.videoUrl.contains(".m3u8", ignoreCase = true) ||
+                    streamData.videoUrl.contains("manifest/hls", ignoreCase = true)
+                val isDash = streamData.videoUrl.contains(".mpd", ignoreCase = true)
+                val source = when {
+                    isHls -> hlsFactory.createMediaSource(videoItem)
+                    isDash -> adaptiveFactory.createMediaSource(videoItem)
+                    else -> progressiveFactory.createMediaSource(videoItem)
                 }
                 exoPlayer.setMediaSource(source)
             }
@@ -162,22 +184,34 @@ class Media3PlayerEngine(
     private fun buildHttpDataSourceFactory(
         headers: Map<String, String>
     ): DefaultHttpDataSource.Factory {
-        val mergedHeaders = LinkedHashMap<String, String>(headers)
+        val isInnertubeClient = headers.containsKey(InnertubeStreamResolver.HEADER_INNERTUBE_CLIENT)
+        val mergedHeaders = LinkedHashMap<String, String>()
+        headers.forEach { (k, v) ->
+            if (k != InnertubeStreamResolver.HEADER_INNERTUBE_CLIENT && v.isNotBlank()) {
+                mergedHeaders[k] = v
+            }
+        }
+
         if (mergedHeaders["User-Agent"].isNullOrBlank()) {
             mergedHeaders["User-Agent"] = SessionCookieUtils.MOBILE_CHROME_USER_AGENT
         }
-        if (mergedHeaders["Referer"].isNullOrBlank()) {
-            mergedHeaders["Referer"] = "https://www.youtube.com/"
-        }
-        if (mergedHeaders["Cookie"].isNullOrBlank()) {
-            val cookie = runCatching {
-                val cm = CookieManager.getInstance()
-                cm.getCookie("https://m.youtube.com")
-                    ?: cm.getCookie("https://youtube.com")
-                    ?: cm.getCookie("https://www.youtube.com")
-            }.getOrNull()
-            if (!cookie.isNullOrBlank()) {
-                mergedHeaders["Cookie"] = cookie
+
+        // Only attach browser Referer/Cookie headers to web-scraped URLs.
+        // Innertube ANDROID_VR/IOS/ANDROID googlevideo URLs expect ONLY the matching client User-Agent.
+        if (!isInnertubeClient) {
+            if (mergedHeaders["Referer"].isNullOrBlank()) {
+                mergedHeaders["Referer"] = "https://www.youtube.com/"
+            }
+            if (mergedHeaders["Cookie"].isNullOrBlank()) {
+                val cookie = runCatching {
+                    val cm = CookieManager.getInstance()
+                    cm.getCookie("https://m.youtube.com")
+                        ?: cm.getCookie("https://youtube.com")
+                        ?: cm.getCookie("https://www.youtube.com")
+                }.getOrNull()
+                if (!cookie.isNullOrBlank()) {
+                    mergedHeaders["Cookie"] = cookie
+                }
             }
         }
 
@@ -202,7 +236,7 @@ class Media3PlayerEngine(
     }
 
     companion object {
-        private const val TAG = "Media3PlayerEngine"
+        private const val TAG = "MyTubePlayer"
     }
 
     override fun play() {

@@ -12,8 +12,9 @@ import androidx.media3.ui.PlayerView
 import com.mytube.copy.R
 
 /**
- * Single reusable Media3 PlayerView backed by SurfaceView for reliable hardware-decoded
- * video frame rendering without black screens or texture stalls, with custom Compose controls.
+ * Single reusable Media3 PlayerView backed by TextureView so Jetpack Compose can smoothly
+ * animate, drag, clip, and transform live video frames (Expanded, Fullscreen, Mini-Player, PiP)
+ * without SurfaceView black-screen punching or occlusion.
  */
 @Composable
 fun VideoSurface(
@@ -29,15 +30,19 @@ fun VideoSurface(
             }
     }
 
-    DisposableEffect(playerView, player) {
-        playerView.player = player
+    DisposableEffect(playerView) {
         onDispose {
             playerView.player = null
         }
     }
 
     AndroidView(
-        factory = { playerView },
+        factory = {
+            playerView.also { view ->
+                view.useController = false
+                view.player = player
+            }
+        },
         update = { view ->
             if (view.player !== player) {
                 view.player = player

@@ -1,6 +1,8 @@
 package com.mytube.copy.data.repository
 
 import com.mytube.copy.data.scraper.HeadlessYouTubeEngine
+import com.mytube.copy.data.scraper.InnertubeNextResolver
+import com.mytube.copy.data.scraper.InnertubeStreamResolver
 import com.mytube.copy.data.scraper.YouTubeJsonParser
 import com.mytube.copy.domain.model.ChannelItem
 import com.mytube.copy.domain.model.CommentItem
@@ -8,6 +10,8 @@ import com.mytube.copy.domain.model.FeedCategory
 import com.mytube.copy.domain.model.StreamData
 import com.mytube.copy.domain.model.VideoItem
 import com.mytube.copy.domain.repository.YouTubeRepository
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import java.io.IOException
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
@@ -15,18 +19,17 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Live YouTube repository powered by [HeadlessYouTubeEngine] and [YouTubeJsonParser].
- *
- * v2.0.3 upgrades:
- * - Keeps feed/search pages loaded in the hidden WebView (`sleepAfter = false`) to power
- *   true infinite scroll pagination via [loadMoreHomeFeed] and [loadMoreSearchResults].
- * - Single-load [getStreamData] extracts streams + Up Next related videos + comments +
- *   watch-page channel avatar/subscribers together (eliminating 3-way WebView reload stalls).
- * - Deduplicates paginated items cleanly by `videoId`.
+ * Live YouTube repository combining:
+ * 1. Direct PO-Token-free Innertube API resolvers ([InnertubeStreamResolver] + [InnertubeNextResolver])
+ *    for fast, ad-free, 403-free playback and 15+ real "Up next" related videos.
+ * 2. Shielded [HeadlessYouTubeEngine] fallback for feeds, search, infinite scroll pagination,
+ *    and cookie-authenticated fallback when Innertube requires session sign-in.
  */
 @Singleton
 class RealYouTubeRepositoryImpl @Inject constructor(
-    private val headlessEngine: HeadlessYouTubeEngine
+    private val headlessEngine: HeadlessYouTubeEngine,
+    private val innertubeStreamResolver: InnertubeStreamResolver,
+    private val innertubeNextResolver: InnertubeNextResolver
 ) : YouTubeRepository {
 
     private val watchPageJsonCache = ConcurrentHashMap<String, String>()
@@ -120,6 +123,13 @@ class RealYouTubeRepositoryImpl @Inject constructor(
 
     override suspend fun getRelatedVideos(videoId: String): List<VideoItem> {
         relatedCache[videoId]?.takeIf { it.isNotEmpty() }?.let { return it }
+        val next = innertubeNextResolver.fetchNext(videoId)
+        if (next != null && next.relatedVideos.isNotEmpty()) {
+            relatedCache[videoId] = next.relatedVideos
+            if (next.comments.isNotEmpty()) commentsCache[videoId] = next.comments
+            recordChannels(next.relatedVideos)
+            return next.relatedVideos
+        }
         val json = loadWatchPageJson(videoId) ?: return emptyList()
         return YouTubeJsonParser.parseVideosFromInitialData(json, FeedCategory.ALL)
             .filter { it.id != videoId }
@@ -137,13 +147,46 @@ class RealYouTubeRepositoryImpl @Inject constructor(
     }
 
     override suspend fun getStreamData(videoId: String): StreamData {
+        // Primary fast path: direct PO-Token-free Innertube player + /next concurrently (zero 4s 403 cutoff!)
+        val (innertubeStream, innertubeNext) = coroutineScope {
+            val streamDef = async { innertubeStreamResolver.resolveStream(videoId) }
+            val nextDef = async { innertubeNextResolver.fetchNext(videoId) }
+            streamDef.await() to nextDef.await()
+        }
+
+        if (innertubeNext != null) {
+            if (innertubeNext.relatedVideos.isNotEmpty()) {
+                relatedCache[videoId] = innertubeNext.relatedVideos
+                recordChannels(innertubeNext.relatedVideos)
+            }
+            if (innertubeNext.comments.isNotEmpty()) {
+                commentsCache[videoId] = innertubeNext.comments
+            }
+        }
+
+        if (innertubeStream != null) {
+            return innertubeStream.copy(
+                relatedVideos = innertubeNext?.relatedVideos.orEmpty(),
+                comments = innertubeNext?.comments.orEmpty(),
+                channelAvatarUrl = innertubeNext?.channelAvatarUrl.orEmpty(),
+                subscriberCount = innertubeNext?.subscriberCount.orEmpty()
+            )
+        }
+
+        // Secondary fallback: shielded headless WebView sniffer (uses authenticated CookieManager session).
         val result = headlessEngine.sniffVideoStreamWithMetadata(videoId)
         val page = result.watchPageData
-        val combinedRelated = mergeRelatedVideos(videoId, page.initialDataJson, page.domFallbackJson)
-        val parsedComments = YouTubeJsonParser.parseCommentsFromInitialData(page.initialDataJson)
+        val combinedRelated = (innertubeNext?.relatedVideos.orEmpty().ifEmpty {
+            mergeRelatedVideos(videoId, page.initialDataJson, page.domFallbackJson)
+        })
+        val parsedComments = innertubeNext?.comments.orEmpty().ifEmpty {
+            YouTubeJsonParser.parseCommentsFromInitialData(page.initialDataJson)
+        }
         val ownerMetaFromJson = YouTubeJsonParser.parseWatchOwnerFromInitialData(page.initialDataJson)
-        val ownerAvatar = page.ownerAvatarUrl.ifBlank { ownerMetaFromJson.avatarUrl }
-        val ownerSubs = page.ownerSubscriberCount.ifBlank { ownerMetaFromJson.subscriberCount }
+        val ownerAvatar = innertubeNext?.channelAvatarUrl?.ifBlank { null }
+            ?: page.ownerAvatarUrl.ifBlank { ownerMetaFromJson.avatarUrl }
+        val ownerSubs = innertubeNext?.subscriberCount?.ifBlank { null }
+            ?: page.ownerSubscriberCount.ifBlank { ownerMetaFromJson.subscriberCount }
 
         if (page.initialDataJson != null) {
             if (watchPageJsonCache.size > 15) watchPageJsonCache.clear()

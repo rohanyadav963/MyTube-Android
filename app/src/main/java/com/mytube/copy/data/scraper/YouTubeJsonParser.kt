@@ -180,6 +180,16 @@ object YouTubeJsonParser {
             element.isJsonObject -> {
                 val obj = element.asJsonObject
 
+                // Skip ad slots inside Innertube responses (Brave-style clean feed)
+                if (obj.has("adSlotRenderer") || obj.has("promotedSparklesWebRenderer")) {
+                    return
+                }
+
+                obj.getAsJsonObjectOrNull("lockupViewModel")?.let { lockup ->
+                    parseLockupViewModel(lockup, defaultCategory)?.let { item ->
+                        out.putIfAbsent(item.id, item)
+                    }
+                }
                 obj.getAsJsonObjectOrNull("videoRenderer")?.let { renderer ->
                     parseStandardVideoRenderer(renderer, defaultCategory, isShort = false)?.let { item ->
                         out.putIfAbsent(item.id, item)
@@ -245,6 +255,119 @@ object YouTubeJsonParser {
                 }
             }
         }
+    }
+
+    private fun parseLockupViewModel(
+        obj: JsonObject,
+        defaultCategory: String
+    ): VideoItem? {
+        val contentType = obj.getStringOrNull("contentType").orEmpty()
+        if (contentType.isNotEmpty() && !contentType.equals("LOCKUP_CONTENT_TYPE_VIDEO", ignoreCase = true)) {
+            return null
+        }
+        val videoId = obj.getStringOrNull("contentId")?.trim().orEmpty()
+        if (videoId.length < 8) return null
+
+        val metaVm = obj.getAsJsonObjectOrNull("metadata")
+            ?.getAsJsonObjectOrNull("lockupMetadataViewModel")
+            ?: return null
+        val title = metaVm.getAsJsonObjectOrNull("title")?.getStringOrNull("content")?.trim()
+            ?: return null
+        if (title.isBlank()) return null
+
+        var channelName = "YouTube Creator"
+        var viewsText = ""
+        var uploadedAt = ""
+        val rows = metaVm.getAsJsonObjectOrNull("metadata")
+            ?.getAsJsonObjectOrNull("contentMetadataViewModel")
+            ?.get("metadataRows")
+        if (rows != null && rows.isJsonArray) {
+            val rowArr = rows.asJsonArray
+            if (rowArr.size() > 0 && rowArr[0].isJsonObject) {
+                val parts = rowArr[0].asJsonObject.get("metadataParts")
+                if (parts != null && parts.isJsonArray && parts.asJsonArray.size() > 0) {
+                    val text = parts.asJsonArray[0].asJsonObject
+                        .getAsJsonObjectOrNull("text")?.getStringOrNull("content")
+                    if (!text.isNullOrBlank()) channelName = text.trim()
+                }
+            }
+            if (rowArr.size() > 1 && rowArr[1].isJsonObject) {
+                val parts = rowArr[1].asJsonObject.get("metadataParts")
+                if (parts != null && parts.isJsonArray) {
+                    val pArr = parts.asJsonArray
+                    if (pArr.size() > 0 && pArr[0].isJsonObject) {
+                        val vRaw = pArr[0].asJsonObject
+                            .getAsJsonObjectOrNull("text")?.getStringOrNull("content").orEmpty().trim()
+                        viewsText = if (vRaw.isNotEmpty() && !vRaw.contains("view", ignoreCase = true)) {
+                            "$vRaw views"
+                        } else vRaw
+                    }
+                    if (pArr.size() > 1 && pArr[1].isJsonObject) {
+                        uploadedAt = pArr[1].asJsonObject
+                            .getAsJsonObjectOrNull("text")?.getStringOrNull("content").orEmpty().trim()
+                    }
+                }
+            }
+        }
+
+        val avatarUrl = metaVm.getAsJsonObjectOrNull("image")
+            ?.getAsJsonObjectOrNull("decoratedAvatarViewModel")
+            ?.getAsJsonObjectOrNull("avatar")
+            ?.getAsJsonObjectOrNull("avatarViewModel")
+            ?.getAsJsonObjectOrNull("image")
+            ?.extractFirstSourceUrl()
+            ?.let { normalizeImageUrl(it) }
+            .orEmpty()
+
+        val thumbVm = obj.getAsJsonObjectOrNull("contentImage")
+            ?.getAsJsonObjectOrNull("thumbnailViewModel")
+        var duration = ""
+        val overlays = thumbVm?.get("overlays")
+        if (overlays != null && overlays.isJsonArray) {
+            for (ov in overlays.asJsonArray) {
+                val badges = ov.takeIf { it.isJsonObject }?.asJsonObject
+                    ?.getAsJsonObjectOrNull("thumbnailBottomOverlayViewModel")
+                    ?.get("badges")
+                if (badges != null && badges.isJsonArray && badges.asJsonArray.size() > 0) {
+                    val badgeText = badges.asJsonArray[0].takeIf { it.isJsonObject }?.asJsonObject
+                        ?.getAsJsonObjectOrNull("thumbnailBadgeViewModel")
+                        ?.getStringOrNull("text")
+                    if (!badgeText.isNullOrBlank()) {
+                        duration = badgeText.trim()
+                        break
+                    }
+                }
+            }
+        }
+        val isLive = duration.equals("LIVE", ignoreCase = true)
+
+        return VideoItem(
+            id = videoId,
+            title = title,
+            thumbnailUrl = "https://i.ytimg.com/vi/$videoId/hq720.jpg",
+            duration = if (isLive) "LIVE" else duration,
+            viewsText = viewsText,
+            uploadedAt = uploadedAt,
+            channelId = "ch_${channelName.lowercase().replace(" ", "_")}",
+            channelName = channelName,
+            channelAvatarUrl = avatarUrl,
+            subscriberCount = "",
+            isLive = isLive,
+            isShort = false,
+            description = "",
+            likeCount = 0L,
+            category = defaultCategory,
+            publishedTimestamp = System.currentTimeMillis(),
+            durationMs = if (isLive) 0L else parseDurationToMs(duration)
+        )
+    }
+
+    private fun JsonObject.extractFirstSourceUrl(): String? {
+        val sources = get("sources") ?: return null
+        if (!sources.isJsonArray || sources.asJsonArray.size() == 0) return null
+        val last = sources.asJsonArray.get(sources.asJsonArray.size() - 1)
+        if (!last.isJsonObject) return null
+        return last.asJsonObject.getStringOrNull("url")
     }
 
     private fun parseStandardVideoRenderer(

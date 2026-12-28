@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -547,7 +548,14 @@ fun PlayerOverlay(
         ) {
             VideoSurface(
                 player = viewModel.media3Player,
-                modifier = Modifier.fillMaxSize()
+                modifier = if (!isFullscreen && collapse < 0.05f) {
+                    Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9f)
+                        .align(Alignment.Center)
+                } else {
+                    Modifier.fillMaxSize()
+                }
             )
 
             // Double-Tap Seek Ripple Overlay
