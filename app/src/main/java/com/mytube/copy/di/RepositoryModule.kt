@@ -1,5 +1,6 @@
 package com.mytube.copy.di
 
+import com.mytube.copy.data.repository.CachingYouTubeRepositoryImpl
 import com.mytube.copy.data.repository.MockYouTubeRepositoryImpl
 import com.mytube.copy.domain.repository.YouTubeRepository
 import dagger.Binds
@@ -14,7 +15,14 @@ abstract class RepositoryModule {
 
     @Binds
     @Singleton
-    abstract fun bindYouTubeRepository(
+    @RemoteDataSource
+    abstract fun bindRemoteYouTubeRepository(
         impl: MockYouTubeRepositoryImpl
+    ): YouTubeRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindYouTubeRepository(
+        impl: CachingYouTubeRepositoryImpl
     ): YouTubeRepository
 }

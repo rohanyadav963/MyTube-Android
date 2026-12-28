@@ -4,8 +4,18 @@ import com.mytube.copy.domain.model.ChannelItem
 import com.mytube.copy.domain.model.CommentItem
 import com.mytube.copy.domain.model.StreamData
 import com.mytube.copy.domain.model.VideoItem
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 
 interface YouTubeRepository {
+    fun observeHomeFeed(category: String): Flow<List<VideoItem>> = flow {
+        emit(getHomeFeed(category))
+    }
+
+    suspend fun refreshHomeFeed(category: String) {
+        getHomeFeed(category)
+    }
+
     suspend fun getHomeFeed(category: String): List<VideoItem>
     suspend fun searchVideos(query: String): List<VideoItem>
     suspend fun getRelatedVideos(videoId: String): List<VideoItem>
