@@ -116,14 +116,38 @@ class PlayerViewModelTest {
         assertEquals("Awesome Phase 1 build!", viewModel.uiState.value.comments.first().text)
     }
 
+    @Test
+    fun `http 403 error triggers automatic stream re-sniff and restores position`() = runTest(testDispatcher) {
+        val video = repository.getHomeFeed(FeedCategory.ALL).first()
+        viewModel.playVideo(video)
+        testDispatcher.scheduler.advanceTimeBy(1_000)
+        testDispatcher.scheduler.runCurrent()
+
+        assertEquals(1, fakeEngine.loadCount)
+        fakeEngine.seekTo(22_000L)
+        fakeEngine.emitHttp403()
+        testDispatcher.scheduler.advanceTimeBy(1_000)
+        testDispatcher.scheduler.runCurrent()
+
+        assertEquals(2, fakeEngine.loadCount)
+        assertEquals(22_000L, fakeEngine.lastSeekMs)
+        viewModel.dismiss()
+    }
+
     private class FakePlayerEngine : PlayerEngine {
         override val media3Player: Player? = null
         var loadedVideo: VideoItem? = null
+        var loadCount: Int = 0
+        var lastSeekMs: Long = 0L
         var speed: Float = 1.0f
         var maxHeight: Int? = null
         var stopped: Boolean = false
         private var currentSnap = PlaybackEventSnapshot()
         private var callback: ((PlaybackEventSnapshot) -> Unit)? = null
+
+        fun emitHttp403() {
+            callback?.invoke(currentSnap.copy(isPlaying = false, isHttp403 = true))
+        }
 
         override fun setListener(onEvent: (PlaybackEventSnapshot) -> Unit) {
             callback = onEvent
@@ -131,6 +155,7 @@ class PlayerViewModelTest {
 
         override fun load(video: VideoItem, streamData: StreamData, autoPlay: Boolean) {
             loadedVideo = video
+            loadCount++
             stopped = false
             currentSnap = PlaybackEventSnapshot(isPlaying = autoPlay, durationMs = 60_000L)
             callback?.invoke(currentSnap)
@@ -147,7 +172,9 @@ class PlayerViewModelTest {
         }
 
         override fun seekTo(positionMs: Long) {
+            lastSeekMs = positionMs
             currentSnap = currentSnap.copy(currentPositionMs = positionMs)
+            callback?.invoke(currentSnap)
         }
 
         override fun seekBy(deltaMs: Long) {

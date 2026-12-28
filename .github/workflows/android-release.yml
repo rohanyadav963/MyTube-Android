@@ -34,8 +34,8 @@ jobs:
       - name: Run unit tests
         run: ./gradlew testDebugUnitTest --no-daemon
 
-      - name: Build Debug APK
-        run: ./gradlew assembleDebug --no-daemon
+      - name: Build Signed Release APK
+        run: ./gradlew assembleRelease --no-daemon
 
       - name: Prepare APK filename
         id: apk
@@ -45,16 +45,16 @@ jobs:
           else
             VERSION="main-${GITHUB_SHA::7}"
           fi
-          OUT_NAME="MyTube-${VERSION}-debug.apk"
-          cp app/build/outputs/apk/debug/app-debug.apk "app/build/outputs/apk/debug/${OUT_NAME}"
+          OUT_NAME="MyTube-${VERSION}-release.apk"
+          cp app/build/outputs/apk/release/app-release.apk "app/build/outputs/apk/release/${OUT_NAME}"
           echo "name=${OUT_NAME}" >> "$GITHUB_OUTPUT"
-          echo "path=app/build/outputs/apk/debug/${OUT_NAME}" >> "$GITHUB_OUTPUT"
-          echo "sha256=$(sha256sum "app/build/outputs/apk/debug/${OUT_NAME}" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+          echo "path=app/build/outputs/apk/release/${OUT_NAME}" >> "$GITHUB_OUTPUT"
+          echo "sha256=$(sha256sum "app/build/outputs/apk/release/${OUT_NAME}" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
 
       - name: Upload APK workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MyTube-debug-apk
+          name: MyTube-release-apk
           path: ${{ steps.apk.outputs.path }}
           retention-days: 30
 
@@ -62,14 +62,22 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          name: "MyTube ${{ github.ref_name }}"
+          name: "MyTube ${{ github.ref_name }} - Release"
           generate_release_notes: true
           files: ${{ steps.apk.outputs.path }}
           body: |
-            Automated Android debug build for **MyTube ${{ github.ref_name }}**.
+            Automated signed Android release build for **MyTube ${{ github.ref_name }}**.
 
+            ### Build Info
             - **File:** `${{ steps.apk.outputs.name }}`
             - **SHA-256:** `${{ steps.apk.outputs.sha256 }}`
-            - **Package:** `com.mytube.copy`
-            - **Min SDK:** 26 (Android 8.0+)
-            - **Target SDK:** 35 (Android 15)
+            - **Package (`applicationId`):** `com.mytube.copy` (installs independently alongside `com.mytube.player`)
+            - **Visible App Name:** `MyTube`
+            - **Min SDK:** 26 (Android 8.0+) • **Target SDK:** 35 (Android 15)
+
+            ### Quick Testing Checklist
+            - Home feed instant cold-start from Room cache + live refresh
+            - Search results via shielded headless WebView engine
+            - Google account login sync (`Account & Settings` → **Sign in with Google**)
+            - Ad-free native Media3 playback with DASH audio/video merging & 403 auto-recovery
+            - Draggable Mini-player & System Picture-in-Picture (PiP)

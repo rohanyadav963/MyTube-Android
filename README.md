@@ -39,9 +39,17 @@ A high-performance personal Android video streaming app built with **Kotlin**, *
 - **Auto-Updating Filter Lists (`FilterRepository` + `FilterListUpdateWorker`)**: Offline baseline (`assets/default_filters.txt`), validated OkHttp syncs (EasyList, uBlock Origin, Peter Lowe's list, plus custom remote URL), atomic replacement, and 12-hour `WorkManager` periodic updates
 - **MyTube Shields UI**: Toggle switch, live blocked counter, active rule count, last-updated timestamp, and **Update Filters Now** button inside `AccountBottomSheet`
 
+## Phase 4 Highlights (Headless Shielded Engine & Release)
+- **Headless Shielded WebView (`HeadlessYouTubeEngine`)**: Off-screen `1x1 dp` invisible WebView with `blockNetworkImage = true`, shared `CookieManager` session, Phase 3 `ShieldedWebViewClient`, `Mutex` request queue, and immediate on-demand sleep (`about:blank` + `onPause()`)
+- **Live Extraction (`RealYouTubeRepositoryImpl` + `YouTubeJsonParser`)**: Dual-strategy `ytInitialData` JSON + DOM JS fallback extracting live Home, Subscriptions, Search, Related videos, and Comments directly into Room cache
+- **Stream Sniffer & DASH Merging (`StreamSniffer` + `Media3PlayerEngine`)**: Captures `googlevideo.com/videoplayback` URLs, strips `&range=` / `&rn=` / `&rbuf=` params, upgrades muxed fallbacks to separate HD video+audio streams merged via `MergingMediaSource` with captured `User-Agent`/`Referer`/`Cookie` headers
+- **403 Auto-Recovery**: Detects expired-signature HTTP 403 `PlaybackException`, re-sniffs fresh URLs, and seamlessly restores playback position
+- **Signed Release APK**: R8/ProGuard keep rules for Gson, Media3, Hilt-Work, Room, Coil 3, OkHttp, and WebView JS interfaces, published via GitHub Actions on `v*` tags
+
 ## Build & Test
 ```bash
 ./gradlew assembleDebug
+./gradlew assembleRelease
 ./gradlew testDebugUnitTest
 ```
 
