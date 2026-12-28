@@ -95,4 +95,35 @@ class StreamSnifferTest {
         assertNull(stream!!.audioUrl)
         assertTrue(stream.videoUrl.contains("itag=22"))
     }
+
+    @Test
+    fun `prefers H264 AVC1 MP4 and AAC MP4 over AV1 VP9 and Opus WebM`() {
+        val accumulator = SniffedStreamAccumulator("vid_codec")
+        accumulator.onCandidateUrl(
+            "https://rr1---sn.googlevideo.com/videoplayback?itag=399&mime=video%2Fmp4&range=0-100",
+            emptyMap()
+        )
+        accumulator.onCandidateUrl(
+            "https://rr1---sn.googlevideo.com/videoplayback?itag=248&mime=video%2Fwebm&range=0-100",
+            emptyMap()
+        )
+        accumulator.onCandidateUrl(
+            "https://rr1---sn.googlevideo.com/videoplayback?itag=137&mime=video%2Fmp4&range=0-100",
+            emptyMap()
+        )
+        accumulator.onCandidateUrl(
+            "https://rr1---sn.googlevideo.com/videoplayback?itag=251&mime=audio%2Fwebm&range=0-100",
+            emptyMap()
+        )
+        accumulator.onCandidateUrl(
+            "https://rr1---sn.googlevideo.com/videoplayback?itag=140&mime=audio%2Fmp4&range=0-100",
+            emptyMap()
+        )
+
+        assertTrue(accumulator.hasMp4HdPair())
+        val stream = accumulator.buildStreamData()
+        assertNotNull(stream)
+        assertTrue("Expected AVC1 itag=137, got ${stream!!.videoUrl}", stream.videoUrl.contains("itag=137"))
+        assertTrue("Expected AAC itag=140, got ${stream.audioUrl}", stream.audioUrl!!.contains("itag=140"))
+    }
 }

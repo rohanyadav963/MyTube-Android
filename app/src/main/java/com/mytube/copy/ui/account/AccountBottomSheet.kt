@@ -148,7 +148,7 @@ fun AccountBottomSheet(
                     }
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(
-                        text = "Sign in to MyTube",
+                        text = "Guest User • Sign in to MyTube",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = YtTextPrimary
                     )

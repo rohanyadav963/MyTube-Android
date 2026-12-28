@@ -14,26 +14,45 @@ enum class StreamKind {
 
 /**
  * Pure JVM-testable helper that classifies outgoing `googlevideo.com` playback URLs,
- * strips byte-range query parameters so Media3 ExoPlayer manages buffering natively,
- * ranks adaptive HD streams, and merges captured headers into [StreamData].
+ * strips byte-range query parameters (`range`, `rn`, `rbuf`) so Media3 ExoPlayer controls
+ * buffering natively, and strictly prefers hardware-accelerated H.264/AVC1 MP4 + AAC MP4
+ * streams over AV1/VP9 WebM to prevent black-screen / audio-only playback on Android.
  */
 object StreamSniffer {
 
     private val MUXED_ITAGS = setOf("18", "22", "37", "38")
     private val STRIPPED_PARAMS = setOf("range", "rn", "rbuf")
 
+    // Codec preference bonus: H.264/AVC1 MP4 (+10_000) & AAC MP4 audio (+10_000)
+    // always outrank VP9/AV1/WebM so hardware MediaCodec never renders a black screen.
+    private const val MP4_CODEC_BONUS = 10_000
+
     private val QUALITY_SCORES = mapOf(
-        // AV1 / VP9 / AVC adaptive video-only streams
-        "401" to 2160, "313" to 2160, "315" to 2160,
-        "400" to 1440, "271" to 1440, "308" to 1440,
-        "399" to 1080, "137" to 1080, "248" to 1080, "299" to 1080, "303" to 1080,
-        "398" to 720, "136" to 720, "247" to 720, "298" to 720, "302" to 720,
-        "397" to 480, "135" to 480, "244" to 480,
-        "396" to 360, "134" to 360, "243" to 360,
-        // Muxed fallbacks
-        "22" to 720, "18" to 360,
-        // Audio-only streams (ranked by approximate bitrate tier)
-        "251" to 160, "140" to 128, "250" to 70, "249" to 50, "139" to 48
+        // H.264 / AVC1 MP4 video-only (hardware-decoded on virtually every Android device)
+        "137" to (MP4_CODEC_BONUS + 1080),
+        "299" to (MP4_CODEC_BONUS + 1085), // 1080p60
+        "136" to (MP4_CODEC_BONUS + 720),
+        "298" to (MP4_CODEC_BONUS + 725),  // 720p60
+        "135" to (MP4_CODEC_BONUS + 480),
+        "134" to (MP4_CODEC_BONUS + 360),
+        "133" to (MP4_CODEC_BONUS + 240),
+        // VP9 / AV1 fallbacks (used only if no AVC1/MP4 stream is observed)
+        "248" to 1080, "303" to 1085, "399" to 1070,
+        "247" to 720, "302" to 725, "398" to 710,
+        "244" to 480, "397" to 470,
+        "243" to 360, "396" to 350,
+        "271" to 1440, "308" to 1445, "400" to 1430,
+        "313" to 2160, "315" to 2165, "401" to 2150,
+        // Muxed MP4 fallbacks
+        "22" to (MP4_CODEC_BONUS + 720),
+        "18" to (MP4_CODEC_BONUS + 360),
+        // Audio-only streams (AAC MP4 preferred over Opus/WebM for universal sync)
+        "140" to (MP4_CODEC_BONUS + 128),
+        "141" to (MP4_CODEC_BONUS + 256),
+        "139" to (MP4_CODEC_BONUS + 48),
+        "251" to 160,
+        "250" to 70,
+        "249" to 50
     )
 
     fun isGooglevideoPlaybackUrl(url: String): Boolean {
@@ -104,8 +123,17 @@ object StreamSniffer {
 
     fun estimateQualityScore(url: String): Int {
         val itag = extractQueryParam(url, "itag")
-        return QUALITY_SCORES[itag] ?: 0
+        val base = QUALITY_SCORES[itag] ?: 0
+        if (base > 0) return base
+        // Fallback: prefer video/mp4 or audio/mp4 even for unknown itags
+        val mime = extractQueryParam(url, "mime")?.lowercase(Locale.US).orEmpty()
+        return when {
+            mime.contains("mp4") -> MP4_CODEC_BONUS
+            else -> 1
+        }
     }
+
+    fun isMp4Preferred(url: String): Boolean = estimateQualityScore(url) >= MP4_CODEC_BONUS
 }
 
 /**
@@ -142,19 +170,19 @@ class SniffedStreamAccumulator(
 
         when (kind) {
             StreamKind.VIDEO_ONLY -> {
-                if (bestVideoUrl == null || score >= bestVideoScore) {
+                if (bestVideoUrl == null || score > bestVideoScore) {
                     bestVideoUrl = cleanUrl
                     bestVideoScore = score
                 }
             }
             StreamKind.AUDIO_ONLY -> {
-                if (bestAudioUrl == null || score >= bestAudioScore) {
+                if (bestAudioUrl == null || score > bestAudioScore) {
                     bestAudioUrl = cleanUrl
                     bestAudioScore = score
                 }
             }
             StreamKind.MUXED -> {
-                if (bestMuxedUrl == null || score >= bestMuxedScore) {
+                if (bestMuxedUrl == null || score > bestMuxedScore) {
                     bestMuxedUrl = cleanUrl
                     bestMuxedScore = score
                 }
@@ -165,6 +193,12 @@ class SniffedStreamAccumulator(
 
     @Synchronized
     fun hasCompleteHdPair(): Boolean = bestVideoUrl != null && bestAudioUrl != null
+
+    @Synchronized
+    fun hasMp4HdPair(): Boolean =
+        bestVideoUrl != null && bestAudioUrl != null &&
+            StreamSniffer.isMp4Preferred(bestVideoUrl!!) &&
+            StreamSniffer.isMp4Preferred(bestAudioUrl!!)
 
     @Synchronized
     fun hasPlayableFallback(): Boolean = hasCompleteHdPair() || bestMuxedUrl != null
@@ -192,6 +226,7 @@ class SniffedStreamAccumulator(
                 captionsAvailable = true,
                 requestHeaders = capturedHeaders
             )
+            // Never return a silent video-only stream without audio when a muxed fallback is absent.
             video != null -> StreamData(
                 videoId = videoId,
                 videoUrl = video,

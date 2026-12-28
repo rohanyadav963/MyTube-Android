@@ -190,10 +190,20 @@ fun HomeScreen(
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "Pull down to refresh or pick another filter chip.",
+                                text = "Check your connection and retry or pick another filter chip.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = YtTextSecondary
                             )
+                            Spacer(modifier = Modifier.height(14.dp))
+                            androidx.compose.material3.Button(
+                                onClick = viewModel::refresh,
+                                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                    containerColor = YtSurfaceElevated,
+                                    contentColor = YtTextPrimary
+                                )
+                            ) {
+                                Text("Retry")
+                            }
                         }
                     }
                 } else {

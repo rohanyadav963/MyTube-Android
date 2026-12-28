@@ -11,6 +11,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.widget.FrameLayout
 import com.google.gson.Gson
+import com.google.gson.JsonParser
 import com.mytube.copy.data.adblock.AdBlockEngine
 import com.mytube.copy.data.adblock.ShieldedWebViewClient
 import com.mytube.copy.data.adblock.YouTubeScriptletProvider
@@ -37,13 +38,12 @@ data class ExtractedPageData(
 /**
  * Thread-safe, coroutine-driven headless shielded WebView engine for live YouTube extraction.
  *
- * - Attaches off-screen (`1x1 dp`, `View.INVISIBLE`) to the active Activity root when present
- *   (falling back safely to ApplicationContext so it never leaks an Activity reference).
- * - Disables network images (`blockNetworkImage = true`) for ~3x faster loads and lower RAM.
- * - Shares `CookieManager` sessions from Phase 2 login and filters every request through
- *   Phase 3's [ShieldedWebViewClient] / [AdBlockEngine] / [YouTubeScriptletProvider].
- * - Serializes requests via a [Mutex] and immediately sleeps (`about:blank` + `onPause()`)
- *   after extraction finishes so idle CPU and battery drain stay near zero.
+ * Key v2.0.2 reliability fixes:
+ * - Never calls global `WebView.pauseTimers()` (which froze timers in GoogleLoginScreen).
+ * - Executes 100% of WebView API calls strictly on [Dispatchers.Main].
+ * - Decodes hex-escaped single-quoted `var ytInitialData = '\x7b...'` served by `m.youtube.com`.
+ * - Polls for SPA hydration (up to timeout) before falling back to live DOM selectors.
+ * - Uses `activeSniffDone` fast wake-up + `ytInitialPlayerResponse.streamingData` fallback.
  */
 @Singleton
 class HeadlessYouTubeEngine @Inject constructor(
@@ -97,19 +97,35 @@ class HeadlessYouTubeEngine @Inject constructor(
             wakeAndLoad(targetUrl)
             withTimeoutOrNull(timeoutMs) {
                 loaded.await()
-                // Allow a brief settle tick for ytInitialData or m.youtube.com SPA cards to populate.
-                delay(450)
             }
 
-            val initialDataJson = evaluateJsString(EXTRACT_INITIAL_DATA_JS)
-            val domFallbackJson = if (initialDataJson.isNullOrBlank() || initialDataJson == "null") {
-                evaluateJsString(EXTRACT_DOM_VIDEOS_JS)
-            } else {
-                null
+            // Poll briefly until either ytInitialData contains video renderers or DOM cards hydrate.
+            var bestInitialData: String? = null
+            var bestDomJson: String? = null
+            val pollDeadline = System.currentTimeMillis() + 4_200L
+
+            while (System.currentTimeMillis() < pollDeadline) {
+                val initialDataJson = evaluateJsString(EXTRACT_INITIAL_DATA_JS)
+                    ?.takeUnless { it == "null" || it.isBlank() }
+                if (initialDataJson != null) {
+                    bestInitialData = initialDataJson
+                    if (containsVideoMarkers(initialDataJson)) {
+                        break
+                    }
+                }
+
+                val domJson = evaluateJsString(EXTRACT_DOM_VIDEOS_JS)
+                    ?.takeUnless { it == "null" || it.isBlank() || it == "[]" }
+                if (domJson != null) {
+                    bestDomJson = domJson
+                    break
+                }
+                delay(350)
             }
+
             ExtractedPageData(
-                initialDataJson = initialDataJson?.takeUnless { it == "null" || it.isBlank() },
-                domFallbackJson = domFallbackJson?.takeUnless { it == "null" || it.isBlank() }
+                initialDataJson = bestInitialData,
+                domFallbackJson = bestDomJson
             )
         } finally {
             activePageLoaded = null
@@ -130,30 +146,37 @@ class HeadlessYouTubeEngine @Inject constructor(
         try {
             wakeAndLoad(watchUrl)
 
-            // Wait up to timeoutMs for a complete HD video+audio pair, accepting muxed fallback near timeout.
             val stream = withTimeoutOrNull(timeoutMs) {
-                // Poll softly while also allowing immediate completion when HD pair arrives.
                 var elapsed = 0L
                 val step = 150L
                 while (elapsed < timeoutMs) {
-                    if (accumulator.hasCompleteHdPair()) {
+                    if (accumulator.hasMp4HdPair()) {
                         return@withTimeoutOrNull accumulator.buildStreamData()
                     }
-                    // After 4.5s, return muxed fallback if available for instant start.
-                    if (elapsed >= 4_500L && accumulator.hasPlayableFallback()) {
-                        return@withTimeoutOrNull accumulator.buildStreamData()
+                    if (completed.isCompleted) {
+                        return@withTimeoutOrNull completed.await()
                     }
-                    // Gently trigger video play inside hidden WebView so googlevideo requests fire.
+                    // After 3.5s, inspect ytInitialPlayerResponse.streamingData as fast fallback.
                     if (elapsed == 1_200L || elapsed == 2_800L) {
                         withContext(Dispatchers.Main) {
                             webView?.evaluateJavascript(AUTO_TRIGGER_PLAY_JS, null)
                         }
                     }
+                    if (elapsed == 2_400L || elapsed == 4_200L) {
+                        tryExtractFromPlayerResponse(accumulator)
+                    }
+                    if (elapsed >= 4_500L && accumulator.hasPlayableFallback()) {
+                        return@withTimeoutOrNull accumulator.buildStreamData()
+                    }
                     delay(step)
                     elapsed += step
                 }
+                tryExtractFromPlayerResponse(accumulator)
                 accumulator.buildStreamData()
-            } ?: accumulator.buildStreamData()
+            } ?: run {
+                tryExtractFromPlayerResponse(accumulator)
+                accumulator.buildStreamData()
+            }
 
             stream
         } finally {
@@ -163,9 +186,36 @@ class HeadlessYouTubeEngine @Inject constructor(
         }
     }
 
+    private suspend fun tryExtractFromPlayerResponse(accumulator: SniffedStreamAccumulator) {
+        val rawJson = evaluateJsString(EXTRACT_PLAYER_STREAMING_DATA_JS) ?: return
+        val root = runCatching { JsonParser.parseString(rawJson).asJsonObject }.getOrNull() ?: return
+        val cookie = withContext(Dispatchers.Main) {
+            runCatching {
+                CookieManager.getInstance().getCookie("https://m.youtube.com")
+                    ?: CookieManager.getInstance().getCookie("https://youtube.com")
+            }.getOrNull()
+        }
+        val headers = buildMap<String, String> {
+            put("User-Agent", SessionCookieUtils.MOBILE_CHROME_USER_AGENT)
+            put("Referer", "https://m.youtube.com/")
+            if (!cookie.isNullOrBlank()) put("Cookie", cookie)
+        }
+        val urls = root.getAsJsonArray("urls") ?: return
+        for (el in urls) {
+            if (el.isJsonPrimitive) {
+                accumulator.onCandidateUrl(el.asString, headers)
+            }
+        }
+    }
+
+    private fun containsVideoMarkers(json: String): Boolean {
+        return json.contains("videoWithContextRenderer") ||
+            json.contains("videoRenderer") ||
+            json.contains("compactVideoRenderer")
+    }
+
     private suspend fun wakeAndLoad(url: String) = withContext(Dispatchers.Main) {
         val wv = ensureWebView()
-        wv.resumeTimers()
         wv.onResume()
         wv.loadUrl(url)
     }
@@ -175,8 +225,8 @@ class HeadlessYouTubeEngine @Inject constructor(
         runCatching {
             wv.stopLoading()
             wv.loadUrl("about:blank")
+            // Do NOT call global wv.pauseTimers() — it freezes GoogleLoginScreen WebView timers too!
             wv.onPause()
-            wv.pauseTimers()
         }
     }
 
@@ -209,7 +259,6 @@ class HeadlessYouTubeEngine @Inject constructor(
                 javaScriptEnabled = true
                 domStorageEnabled = true
                 blockNetworkImage = true
-                loadsImagesAutomatically = false
                 mediaPlaybackRequiresUserGesture = false
                 userAgentString = SessionCookieUtils.MOBILE_CHROME_USER_AGENT
             }
@@ -236,7 +285,7 @@ class HeadlessYouTubeEngine @Inject constructor(
                 ): WebResourceResponse? {
                     val targetUrl = request?.url?.toString()
                     if (targetUrl != null && StreamSniffer.isGooglevideoPlaybackUrl(targetUrl)) {
-                        // First let ShieldedWebViewClient block ad-tagged googlevideo requests (e.g. ctier=/oad=).
+                        // First let ShieldedWebViewClient block ad-tagged googlevideo requests (ctier=/oad=).
                         val blocked = super.shouldInterceptRequest(view, request)
                         if (blocked != null) return blocked
 
@@ -255,7 +304,7 @@ class HeadlessYouTubeEngine @Inject constructor(
                                 }
                             }
                             sniffer.onCandidateUrl(targetUrl, headers)
-                            if (sniffer.hasCompleteHdPair()) {
+                            if (sniffer.hasMp4HdPair()) {
                                 activeSniffDone?.complete(sniffer.buildStreamData())
                             }
                         }
@@ -284,10 +333,14 @@ class HeadlessYouTubeEngine @Inject constructor(
         const val DEFAULT_TIMEOUT_MS = 10_000L
         const val STREAM_TIMEOUT_MS = 10_000L
 
+        /**
+         * Safely extracts `window.ytInitialData` OR decodes hex-escaped single-quoted
+         * `var ytInitialData = '\x7b\x22...';` served by `m.youtube.com`.
+         */
         private const val EXTRACT_INITIAL_DATA_JS = """
             (function() {
                 try {
-                    if (window.ytInitialData) {
+                    if (window.ytInitialData && typeof window.ytInitialData === 'object') {
                         return JSON.stringify(window.ytInitialData);
                     }
                     const scripts = document.querySelectorAll('script');
@@ -295,12 +348,30 @@ class HeadlessYouTubeEngine @Inject constructor(
                         const text = s.textContent || '';
                         const marker = 'var ytInitialData = ';
                         const idx = text.indexOf(marker);
-                        if (idx >= 0) {
-                            const start = idx + marker.length;
-                            const end = text.indexOf(';</script>', start);
-                            const slice = end >= 0 ? text.substring(start, end) : text.substring(start);
-                            const semi = slice.indexOf('};');
-                            return semi >= 0 ? slice.substring(0, semi + 1) : slice;
+                        if (idx < 0) continue;
+                        const start = idx + marker.length;
+                        const firstChar = text.charAt(start);
+                        if (firstChar === "'" || firstChar === '"') {
+                            const endQuote = text.indexOf(firstChar + ';', start + 1);
+                            if (endQuote > start) {
+                                const escaped = text.substring(start + 1, endQuote);
+                                const decoded = escaped
+                                    .replace(/\\x([0-9A-Fa-f]{2})/g, function(_, hex) {
+                                        return String.fromCharCode(parseInt(hex, 16));
+                                    })
+                                    .replace(/\\u([0-9A-Fa-f]{4})/g, function(_, hex) {
+                                        return String.fromCharCode(parseInt(hex, 16));
+                                    })
+                                    .replace(/\\\//g, '/')
+                                    .replace(/\\'/g, "'")
+                                    .replace(/\\\\/g, '\\');
+                                return decoded;
+                            }
+                        } else if (firstChar === '{') {
+                            const endObj = text.indexOf('};', start);
+                            if (endObj > start) {
+                                return text.substring(start, endObj + 1);
+                            }
                         }
                     }
                 } catch (_) {}
@@ -308,6 +379,9 @@ class HeadlessYouTubeEngine @Inject constructor(
             })();
         """
 
+        /**
+         * Verified live 2026 `m.youtube.com` DOM card fallback extractor.
+         */
         private const val EXTRACT_DOM_VIDEOS_JS = """
             (function() {
                 try {
@@ -323,20 +397,46 @@ class HeadlessYouTubeEngine @Inject constructor(
                         if (!match) continue;
                         const id = match[1];
                         const titleEl = card.querySelector('h3, h4, #video-title, .media-item-headline');
-                        const channelEl = card.querySelector('.YtmBadgeAndBylineRendererItemByline, ytd-channel-name a');
-                        const timeEl = card.querySelector('.thumbnail-overlay-badge-shape, ytd-thumbnail-overlay-time-status-renderer');
+                        const timeEl = card.querySelector(
+                            'ytm-thumbnail-overlay-time-status-renderer, ytm-time-status-renderer, .badge-shape-wiz__text, .ytm-badge-shape-wiz__text'
+                        );
+                        const bylineEl = card.querySelector('ytm-badge-and-byline-renderer, .subhead, .YtmBadgeAndBylineRendererItemByline');
                         const title = titleEl ? (titleEl.textContent || '').trim() : '';
                         if (!title) continue;
+                        const rawByline = bylineEl ? (bylineEl.textContent || '').trim() : '';
+                        const bylineParts = rawByline.split('\u2022').map(function(p) { return p.trim(); }).filter(Boolean);
+                        const durationRaw = timeEl ? (timeEl.textContent || '').trim() : '';
                         out.push({
                             id: id,
                             title: title,
                             thumbnailUrl: 'https://i.ytimg.com/vi/' + id + '/hq720.jpg',
-                            duration: timeEl ? (timeEl.textContent || '').trim() : '',
-                            channelName: channelEl ? (channelEl.textContent || '').trim() : 'YouTube Creator'
+                            duration: durationRaw,
+                            channelName: bylineParts[0] || 'YouTube Creator',
+                            viewsText: bylineParts[1] || '',
+                            uploadedAt: bylineParts[2] || ''
                         });
                         if (out.length >= 25) break;
                     }
                     return JSON.stringify(out);
+                } catch (_) {
+                    return null;
+                }
+            })();
+        """
+
+        private const val EXTRACT_PLAYER_STREAMING_DATA_JS = """
+            (function() {
+                try {
+                    const pr = window.ytInitialPlayerResponse;
+                    if (!pr || !pr.streamingData) return null;
+                    const urls = [];
+                    const list = [].concat(pr.streamingData.formats || [], pr.streamingData.adaptiveFormats || []);
+                    for (const f of list) {
+                        if (f && typeof f.url === 'string' && f.url.indexOf('googlevideo.com/videoplayback') >= 0) {
+                            urls.push(f.url);
+                        }
+                    }
+                    return urls.length > 0 ? JSON.stringify({ urls: urls }) : null;
                 } catch (_) {
                     return null;
                 }

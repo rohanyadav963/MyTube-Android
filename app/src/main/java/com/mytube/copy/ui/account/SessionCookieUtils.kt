@@ -3,7 +3,8 @@ package com.mytube.copy.ui.account
 import java.net.URI
 
 object SessionCookieUtils {
-    const val GOOGLE_LOGIN_URL = "https://google.com"
+    const val GOOGLE_LOGIN_URL =
+        "https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&passive=true&continue=https%3A%2F%2Fm.youtube.com%2F"
 
     const val MOBILE_CHROME_USER_AGENT =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +

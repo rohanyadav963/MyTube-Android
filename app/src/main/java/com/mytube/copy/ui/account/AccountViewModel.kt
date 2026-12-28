@@ -8,6 +8,8 @@ import com.mytube.copy.data.adblock.FilterRepository
 import com.mytube.copy.data.adblock.FilterUpdateResult
 import com.mytube.copy.data.local.preferences.UserPreferences
 import com.mytube.copy.data.local.preferences.UserPreferencesManager
+import com.mytube.copy.domain.model.FeedCategory
+import com.mytube.copy.domain.repository.YouTubeRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -21,7 +23,8 @@ import javax.inject.Inject
 class AccountViewModel @Inject constructor(
     private val preferencesManager: UserPreferencesManager,
     private val adBlockEngine: AdBlockEngine,
-    private val filterRepository: FilterRepository
+    private val filterRepository: FilterRepository,
+    private val youtubeRepository: YouTubeRepository
 ) : ViewModel() {
 
     val preferences: StateFlow<UserPreferences> = preferencesManager.preferencesFlow
@@ -40,8 +43,11 @@ class AccountViewModel @Inject constructor(
             preferencesManager.setLoggedIn(
                 isLoggedIn = true,
                 accountEmail = "Google / YouTube session active",
-                accountName = "MyTube Member"
+                accountName = "Signed In"
             )
+            // Refresh personalized feeds immediately after session connects.
+            runCatching { youtubeRepository.refreshHomeFeed(FeedCategory.ALL) }
+            runCatching { youtubeRepository.refreshHomeFeed(FeedCategory.SUBSCRIPTIONS) }
         }
     }
 
@@ -71,6 +77,7 @@ class AccountViewModel @Inject constructor(
         }
         viewModelScope.launch {
             preferencesManager.setLoggedIn(isLoggedIn = false)
+            runCatching { youtubeRepository.refreshHomeFeed(FeedCategory.ALL) }
             onComplete()
         }
     }

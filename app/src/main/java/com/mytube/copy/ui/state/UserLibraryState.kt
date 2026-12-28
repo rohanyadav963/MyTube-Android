@@ -1,6 +1,5 @@
 package com.mytube.copy.ui.state
 
-import com.mytube.copy.data.local.MockCatalogData
 import com.mytube.copy.domain.model.ChannelItem
 import com.mytube.copy.domain.model.VideoItem
 import kotlinx.coroutines.CoroutineScope
@@ -17,10 +16,10 @@ import javax.inject.Singleton
 /**
  * Reactive state store for Subscriptions, Watch History, Liked/Disliked Videos,
  * Watch Later, Watch Progress, Not Interested dismissals, and Search History.
- * Backed by Room via [UserLibraryPersistence] so user actions survive app restarts.
+ * Backed cleanly by Room via [UserLibraryPersistence] with ZERO mock seed data.
  */
 data class UserLibrarySnapshot(
-    val subscribedChannelIds: Set<String> = DEFAULT_SUBSCRIBED_CHANNEL_IDS,
+    val subscribedChannelIds: Set<String> = emptySet(),
     val likedVideoIds: Set<String> = emptySet(),
     val likedVideos: List<VideoItem> = emptyList(),
     val dislikedVideoIds: Set<String> = emptySet(),
@@ -29,25 +28,8 @@ data class UserLibrarySnapshot(
     val watchProgressByVideoId: Map<String, Float> = emptyMap(),
     val lastPositionMsByVideoId: Map<String, Long> = emptyMap(),
     val hiddenVideoIds: Set<String> = emptySet(),
-    val recentSearches: List<String> = DEFAULT_RECENT_SEARCHES
-) {
-    companion object {
-        val DEFAULT_SUBSCRIBED_CHANNEL_IDS = setOf(
-            "ch_android_lab",
-            "ch_silicon_daily",
-            "ch_pixel_quest",
-            "ch_midnight_vinyl",
-            "ch_deep_stack"
-        )
-        val DEFAULT_RECENT_SEARCHES = listOf(
-            "Jetpack Compose Media3",
-            "Snapdragon 8 Elite",
-            "lofi hip hop radio",
-            "Elden Ring level 1",
-            "Kotlin Coroutines"
-        )
-    }
-}
+    val recentSearches: List<String> = emptyList()
+)
 
 @Singleton
 class UserLibraryStore internal constructor(
@@ -72,12 +54,6 @@ class UserLibraryStore internal constructor(
     init {
         if (persistence != null) {
             scope.launch {
-                persistence.seedDefaultsIfEmpty(
-                    defaultChannelIds = UserLibrarySnapshot.DEFAULT_SUBSCRIBED_CHANNEL_IDS,
-                    defaultSearches = UserLibrarySnapshot.DEFAULT_RECENT_SEARCHES
-                )
-            }
-            scope.launch {
                 persistence.observeAll().collect { persisted ->
                     _state.update { current ->
                         current.copy(
@@ -97,14 +73,13 @@ class UserLibraryStore internal constructor(
     }
 
     fun toggleSubscription(channelId: String, channel: ChannelItem? = null) {
-        val resolvedChannel = channel ?: MockCatalogData.channels.firstOrNull { it.id == channelId }
-            ?: ChannelItem(
-                id = channelId,
-                name = channelId,
-                handle = "@$channelId",
-                avatarUrl = "",
-                subscriberCount = ""
-            )
+        val resolvedChannel = channel ?: ChannelItem(
+            id = channelId,
+            name = channelId,
+            handle = "@$channelId",
+            avatarUrl = "",
+            subscriberCount = ""
+        )
         var nowSubscribed = false
         _state.update { current ->
             val updated = current.subscribedChannelIds.toMutableSet()
@@ -118,7 +93,6 @@ class UserLibraryStore internal constructor(
     }
 
     fun toggleLike(videoId: String, video: VideoItem? = null) {
-        val resolved = video ?: MockCatalogData.videos.firstOrNull { it.id == videoId }
         var nowLiked = false
         _state.update { current ->
             val likes = current.likedVideoIds.toMutableSet()
@@ -130,7 +104,7 @@ class UserLibraryStore internal constructor(
                 dislikes.remove(videoId)
             }
             val updatedLikedList = when {
-                nowLiked && resolved != null -> listOf(resolved) + current.likedVideos.filterNot { it.id == videoId }
+                nowLiked && video != null -> listOf(video) + current.likedVideos.filterNot { it.id == videoId }
                 !nowLiked -> current.likedVideos.filterNot { it.id == videoId }
                 else -> current.likedVideos
             }
@@ -140,8 +114,8 @@ class UserLibraryStore internal constructor(
                 dislikedVideoIds = dislikes
             )
         }
-        if (persistence != null && resolved != null) {
-            scope.launch { persistence.setLiked(resolved, nowLiked) }
+        if (persistence != null && video != null) {
+            scope.launch { persistence.setLiked(video, nowLiked) }
         }
     }
 
@@ -161,11 +135,8 @@ class UserLibraryStore internal constructor(
                 dislikedVideoIds = dislikes
             )
         }
-        if (removedLike && persistence != null) {
-            val resolved = video ?: MockCatalogData.videos.firstOrNull { it.id == videoId }
-            if (resolved != null) {
-                scope.launch { persistence.setLiked(resolved, false) }
-            }
+        if (removedLike && persistence != null && video != null) {
+            scope.launch { persistence.setLiked(video, false) }
         }
     }
 

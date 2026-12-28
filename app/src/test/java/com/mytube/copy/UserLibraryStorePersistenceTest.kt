@@ -61,6 +61,8 @@ class UserLibraryStorePersistenceTest {
 
         store.addSearchQuery("Room offline first")
         assertTrue(fakePersistence.savedSearches.contains("Room offline first"))
+        assertEquals(0, UserLibraryStore().state.value.subscribedChannelIds.size)
+        assertEquals(0, UserLibraryStore().state.value.recentSearches.size)
     }
 
     private class FakeLibraryPersistence : UserLibraryPersistence {
@@ -72,7 +74,6 @@ class UserLibraryStorePersistenceTest {
         val savedSearches = mutableListOf<String>()
 
         override fun observeAll(): Flow<PersistedLibraryData> = flow
-        override suspend fun seedDefaultsIfEmpty(defaultChannelIds: Set<String>, defaultSearches: List<String>) = Unit
         override suspend fun setSubscribed(channel: ChannelItem, subscribed: Boolean) {
             if (subscribed) savedSubscriptions.add(channel.id) else savedSubscriptions.remove(channel.id)
         }

@@ -1,6 +1,5 @@
 package com.mytube.copy.ui.state
 
-import com.mytube.copy.data.local.MockCatalogData
 import com.mytube.copy.data.local.dao.SavedPlaylistDao
 import com.mytube.copy.data.local.dao.SearchHistoryDao
 import com.mytube.copy.data.local.dao.SubscribedChannelDao
@@ -32,10 +31,6 @@ data class PersistedLibraryData(
 
 interface UserLibraryPersistence {
     fun observeAll(): Flow<PersistedLibraryData>
-    suspend fun seedDefaultsIfEmpty(
-        defaultChannelIds: Set<String>,
-        defaultSearches: List<String>
-    )
     suspend fun setSubscribed(channel: ChannelItem, subscribed: Boolean)
     suspend fun setLiked(video: VideoItem, liked: Boolean)
     suspend fun setWatchLater(video: VideoItem, saved: Boolean)
@@ -83,27 +78,6 @@ class RoomLibraryPersistence @Inject constructor(
                 lastPositionMsByVideoId = positionMap,
                 recentSearches = searches.map { it.query }
             )
-        }
-    }
-
-    override suspend fun seedDefaultsIfEmpty(
-        defaultChannelIds: Set<String>,
-        defaultSearches: List<String>
-    ) {
-        val now = System.currentTimeMillis()
-        if (subscribedChannelDao.count() == 0 && defaultChannelIds.isNotEmpty()) {
-            val entities = MockCatalogData.channels
-                .filter { it.id in defaultChannelIds }
-                .mapIndexed { idx, channel ->
-                    channel.toSubscribedEntity(subscribedAtTimestamp = now - idx * 1_000L)
-                }
-            subscribedChannelDao.insertAllIgnore(entities)
-        }
-        if (searchHistoryDao.count() == 0 && defaultSearches.isNotEmpty()) {
-            val items = defaultSearches.mapIndexed { idx, query ->
-                SearchHistoryEntity(query = query, searchedAtTimestamp = now - idx * 1_000L)
-            }
-            searchHistoryDao.insertAllIgnore(items)
         }
     }
 

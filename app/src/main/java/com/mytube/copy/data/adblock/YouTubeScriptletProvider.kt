@@ -157,6 +157,8 @@ class YouTubeScriptletProvider @Inject constructor(
                 // 4. Cosmetic CSS hiding & residual ad auto-skip / fast-forward observer.
                 function injectCosmeticStyles() {
                     if (document.getElementById('mytube-shields-css')) return;
+                    const root = document.head || document.documentElement;
+                    if (!root) return;
                     const style = document.createElement('style');
                     style.id = 'mytube-shields-css';
                     style.textContent = [
@@ -168,7 +170,7 @@ class YouTubeScriptletProvider @Inject constructor(
                         'ytm-promoted-sparkles-web-renderer,',
                         'ytm-promoted-video-renderer { display: none !important; }'
                     ].join('\n');
-                    (document.head || document.documentElement).appendChild(style);
+                    root.appendChild(style);
                 }
 
                 function skipResidualAds() {
@@ -187,16 +189,25 @@ class YouTubeScriptletProvider @Inject constructor(
                     }
                 }
 
-                injectCosmeticStyles();
-                skipResidualAds();
+                function installObserver() {
+                    injectCosmeticStyles();
+                    skipResidualAds();
+                    if (!document.documentElement) return false;
+                    try {
+                        const observer = new MutationObserver(function() {
+                            injectCosmeticStyles();
+                            skipResidualAds();
+                        });
+                        observer.observe(document.documentElement, { childList: true, subtree: true });
+                        return true;
+                    } catch (_) {
+                        return false;
+                    }
+                }
 
-                try {
-                    const observer = new MutationObserver(function() {
-                        injectCosmeticStyles();
-                        skipResidualAds();
-                    });
-                    observer.observe(document.documentElement, { childList: true, subtree: true });
-                } catch (_) {}
+                if (!installObserver()) {
+                    document.addEventListener('DOMContentLoaded', installObserver, { once: true });
+                }
             })();
         """.trimIndent()
     }

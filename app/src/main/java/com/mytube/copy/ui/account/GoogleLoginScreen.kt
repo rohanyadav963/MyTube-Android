@@ -82,7 +82,6 @@ fun GoogleLoginScreen(
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
-                databaseEnabled = true
                 useWideViewPort = true
                 loadWithOverviewMode = true
                 userAgentString = SessionCookieUtils.MOBILE_CHROME_USER_AGENT

@@ -15,10 +15,11 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Live YouTube repository powered by [HeadlessYouTubeEngine] (shielded background WebView
- * sharing CookieManager sessions and Phase 3 ad-blocking) and [YouTubeJsonParser].
+ * Live YouTube repository powered by [HeadlessYouTubeEngine] and [YouTubeJsonParser].
  *
- * Wrapped by [CachingYouTubeRepositoryImpl] for instant 0ms Room cache rendering.
+ * Includes v2.0.2 signed-out discovery fallback: when `https://m.youtube.com/` returns
+ * YouTube's empty `feedNudgeRenderer` (signed-out cold start), automatically fetches live
+ * popular videos so the Home feed is always populated with real YouTube content.
  */
 @Singleton
 class RealYouTubeRepositoryImpl @Inject constructor(
@@ -36,13 +37,19 @@ class RealYouTubeRepositoryImpl @Inject constructor(
             else -> "https://m.youtube.com/results?search_query=${encodeQuery(category)}"
         }
 
-        val page = headlessEngine.extractPageData(targetUrl)
-        val primary = YouTubeJsonParser.parseVideosFromInitialData(page.initialDataJson, category)
-        val items = if (primary.isNotEmpty()) {
-            primary
-        } else {
-            YouTubeJsonParser.parseVideosFromInitialData(page.domFallbackJson, category)
+        var items = extractVideosFrom(targetUrl, category)
+
+        // Signed-out m.youtube.com/ renders feedNudgeRenderer with zero videos.
+        // Fall back to a live discovery query so fresh cold starts always show real videos.
+        if (items.isEmpty() && (category == FeedCategory.ALL || category == FeedCategory.RECENTLY_UPLOADED)) {
+            val discoveryQuery = if (category == FeedCategory.RECENTLY_UPLOADED) {
+                "new+videos+today+tech+music"
+            } else {
+                "popular+videos+music+tech+gaming"
+            }
+            items = extractVideosFrom("https://m.youtube.com/results?search_query=$discoveryQuery", category)
         }
+
         recordChannels(items)
         return items
     }
@@ -50,14 +57,10 @@ class RealYouTubeRepositoryImpl @Inject constructor(
     override suspend fun searchVideos(query: String): List<VideoItem> {
         val clean = query.trim()
         if (clean.isEmpty()) return emptyList()
-        val url = "https://m.youtube.com/results?search_query=${encodeQuery(clean)}"
-        val page = headlessEngine.extractPageData(url)
-        val primary = YouTubeJsonParser.parseVideosFromInitialData(page.initialDataJson, FeedCategory.ALL)
-        val items = if (primary.isNotEmpty()) {
-            primary
-        } else {
-            YouTubeJsonParser.parseVideosFromInitialData(page.domFallbackJson, FeedCategory.ALL)
-        }
+        val items = extractVideosFrom(
+            "https://m.youtube.com/results?search_query=${encodeQuery(clean)}",
+            FeedCategory.ALL
+        )
         recordChannels(items)
         return items
     }
@@ -76,11 +79,21 @@ class RealYouTubeRepositoryImpl @Inject constructor(
 
     override suspend fun getStreamData(videoId: String): StreamData {
         return headlessEngine.sniffVideoStream(videoId)
-            ?: throw IOException("Timed out extracting live stream. Tap to retry.")
+            ?: throw IOException("Unable to load video stream right now. Please retry.")
     }
 
     override suspend fun getChannels(): List<ChannelItem> {
         return discoveredChannels.values.toList()
+    }
+
+    private suspend fun extractVideosFrom(url: String, category: String): List<VideoItem> {
+        val page = headlessEngine.extractPageData(url)
+        val primary = YouTubeJsonParser.parseVideosFromInitialData(page.initialDataJson, category)
+        return if (primary.isNotEmpty()) {
+            primary
+        } else {
+            YouTubeJsonParser.parseVideosFromInitialData(page.domFallbackJson, category)
+        }
     }
 
     private suspend fun loadWatchPageJson(videoId: String): String? {

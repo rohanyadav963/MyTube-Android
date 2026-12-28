@@ -34,4 +34,15 @@ class SessionCookieUtilsTest {
         assertFalse(SessionCookieUtils.isYouTubeHost("https://google.com"))
         assertFalse(SessionCookieUtils.isYouTubeHost(null))
     }
+
+    @Test
+    fun `user agent omits wv token and login redirects to youtube`() {
+        assertFalse(
+            "User-Agent must not contain WebView token '; wv'",
+            SessionCookieUtils.MOBILE_CHROME_USER_AGENT.contains("; wv")
+        )
+        assertTrue(SessionCookieUtils.MOBILE_CHROME_USER_AGENT.contains("Chrome/"))
+        assertTrue(SessionCookieUtils.GOOGLE_LOGIN_URL.contains("accounts.google.com"))
+        assertTrue(SessionCookieUtils.GOOGLE_LOGIN_URL.contains("m.youtube.com"))
+    }
 }
