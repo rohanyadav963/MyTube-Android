@@ -17,7 +17,7 @@ import javax.inject.Singleton
  * - URL path / query patterns: `/pagead/`, `/api/stats/ads`, `ad_type=`, `oad=`, `ctier=`, `&adformat=`, `ptracking`
  * - Exception / whitelist rules: `@@||...` and `@@pattern` (always evaluated first)
  *
- * Safe against comments (`!`), headers (`[Adblock...]`), cosmetic/scriptlet lines (`##`, `#@#`, `#?#`),
+ * Safe against comments (`!`), Adblock Plus header lines, cosmetic/scriptlet lines (`##`, `#@#`, `#?#`),
  * empty lines, and malformed entries without crashing or using backtracking regexes.
  */
 @Singleton
@@ -64,7 +64,7 @@ class BraveStyleAdBlockEngine @Inject constructor() : AdBlockEngine {
         if (allowMatch != null) {
             return BlockDecision(
                 shouldBlock = false,
-                matchedRule = allowMatch,
+                matchedRule = allowMatch.rule,
                 reason = "whitelist"
             )
         }
@@ -208,8 +208,12 @@ class BraveStyleAdBlockEngine @Inject constructor() : AdBlockEngine {
         var body = if (isException) line.substring(2).trim() else line
         if (body.isEmpty()) return null
 
-        // Skip raw regex rules to guarantee deterministic linear-time matching.
-        if (body.length > 2 && body.startsWith("/") && body.endsWith("/")) return null
+        // Skip raw regex rules (e.g. /^https?:\/\/.../) while preserving plain path patterns like /pagead/.
+        if (body.length > 2 && body.startsWith("/") && body.endsWith("/")) {
+            val inner = body.substring(1, body.lastIndex)
+            val looksLikeRegex = inner.any { it in "\\^$+?()[]{}|" } || inner.contains(".*")
+            if (looksLikeRegex) return null
+        }
 
         var thirdPartyOnly = false
         var firstPartyOnly = false

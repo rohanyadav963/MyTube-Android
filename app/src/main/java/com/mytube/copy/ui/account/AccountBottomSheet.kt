@@ -1,5 +1,6 @@
 package com.mytube.copy.ui.account
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,16 +19,19 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.HighQuality
-import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -57,8 +61,13 @@ import com.mytube.copy.ui.theme.YtSurface
 import com.mytube.copy.ui.theme.YtSurfaceElevated
 import com.mytube.copy.ui.theme.YtTextPrimary
 import com.mytube.copy.ui.theme.YtTextSecondary
+import java.text.NumberFormat
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private val SessionGreen = Color(0xFF2ECC71)
+private val ShieldOrange = Color(0xFFFF6D00)
 private val qualityOptions = listOf("Auto", "1080p", "720p", "480p")
 private val speedOptions = listOf(1.0f, 1.25f, 1.5f, 2.0f)
 
@@ -66,9 +75,12 @@ private val speedOptions = listOf(1.0f, 1.25f, 1.5f, 2.0f)
 @Composable
 fun AccountBottomSheet(
     preferences: UserPreferences,
+    isUpdatingFilters: Boolean,
     onSignInClick: () -> Unit,
     onRefreshSessionClick: () -> Unit,
     onSignOutClick: () -> Unit,
+    onToggleAdBlock: (Boolean) -> Unit,
+    onUpdateFiltersClick: () -> Unit,
     onSelectQuality: (String) -> Unit,
     onToggleAutoplay: (Boolean) -> Unit,
     onSelectSpeed: (Float) -> Unit,
@@ -84,6 +96,7 @@ fun AccountBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp)
@@ -245,7 +258,7 @@ fun AccountBottomSheet(
 
                         OutlinedButton(
                             onClick = onSignOutClick,
-                            border = androidx.compose.foundation.BorderStroke(
+                            border = BorderStroke(
                                 width = 1.dp,
                                 brush = SolidColor(YtAccentRed.copy(alpha = 0.7f))
                             ),
@@ -265,6 +278,16 @@ fun AccountBottomSheet(
                 }
             }
 
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Brave-style MyTube Shields (Ad-Blocker) Card
+            MyTubeShieldsCard(
+                preferences = preferences,
+                isUpdatingFilters = isUpdatingFilters,
+                onToggleAdBlock = onToggleAdBlock,
+                onUpdateFiltersClick = onUpdateFiltersClick
+            )
+
             Spacer(modifier = Modifier.height(16.dp))
             HorizontalDivider(color = YtDivider, thickness = 0.5.dp)
             Spacer(modifier = Modifier.height(14.dp))
@@ -277,7 +300,6 @@ fun AccountBottomSheet(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Default Quality chips
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     imageVector = Icons.Outlined.HighQuality,
@@ -300,10 +322,9 @@ fun AccountBottomSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 qualityOptions.forEach { quality ->
-                    val selected = preferences.defaultPlaybackQuality == quality
                     SelectableChip(
                         label = quality,
-                        selected = selected,
+                        selected = preferences.defaultPlaybackQuality == quality,
                         onClick = { onSelectQuality(quality) }
                     )
                 }
@@ -311,7 +332,6 @@ fun AccountBottomSheet(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Default Speed chips
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     imageVector = Icons.Outlined.Speed,
@@ -334,10 +354,9 @@ fun AccountBottomSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 speedOptions.forEach { speed ->
-                    val selected = preferences.defaultPlaybackSpeed == speed
                     SelectableChip(
                         label = if (speed == 1.0f) "1.0x" else "${speed}x",
-                        selected = selected,
+                        selected = preferences.defaultPlaybackSpeed == speed,
                         onClick = { onSelectSpeed(speed) }
                     )
                 }
@@ -345,7 +364,6 @@ fun AccountBottomSheet(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Autoplay Switch
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -375,6 +393,169 @@ fun AccountBottomSheet(
             }
         }
     }
+}
+
+@Composable
+private fun MyTubeShieldsCard(
+    preferences: UserPreferences,
+    isUpdatingFilters: Boolean,
+    onToggleAdBlock: (Boolean) -> Unit,
+    onUpdateFiltersClick: () -> Unit
+) {
+    val formatter = NumberFormat.getIntegerInstance(Locale.US)
+    val accent = if (preferences.adBlockEnabled) ShieldOrange else YtTextSecondary
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(YtSurfaceElevated)
+            .border(
+                width = 0.75.dp,
+                color = if (preferences.adBlockEnabled) ShieldOrange.copy(alpha = 0.35f) else YtDivider,
+                shape = RoundedCornerShape(16.dp)
+            )
+            .padding(16.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(accent.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Shield,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Column {
+                    Text(
+                        text = "MyTube Shields",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = YtTextPrimary
+                    )
+                    Text(
+                        text = "Block Ads & Trackers",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = YtTextSecondary
+                    )
+                }
+            }
+            Switch(
+                checked = preferences.adBlockEnabled,
+                onCheckedChange = onToggleAdBlock,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = YtTextPrimary,
+                    checkedTrackColor = ShieldOrange,
+                    uncheckedTrackColor = YtBackgroundTint()
+                )
+            )
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            ShieldStatBox(
+                value = formatter.format(preferences.totalAdsBlocked),
+                label = "Ads & trackers blocked",
+                modifier = Modifier.weight(1f)
+            )
+            ShieldStatBox(
+                value = "${formatter.format(preferences.filterRuleCount)}",
+                label = "rules active",
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Text(
+            text = "Filters updated: ${formatUpdatedTime(preferences.filtersLastUpdatedMs)} • Auto-sync every 12h",
+            style = MaterialTheme.typography.bodySmall,
+            color = YtTextSecondary
+        )
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Button(
+            onClick = onUpdateFiltersClick,
+            enabled = !isUpdatingFilters,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = YtBackgroundTint(),
+                contentColor = YtTextPrimary,
+                disabledContainerColor = YtBackgroundTint().copy(alpha = 0.6f),
+                disabledContentColor = YtTextSecondary
+            ),
+            shape = RoundedCornerShape(20.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(40.dp)
+        ) {
+            if (isUpdatingFilters) {
+                CircularProgressIndicator(
+                    color = ShieldOrange,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Updating filters...", fontSize = 13.sp)
+            } else {
+                Icon(
+                    imageVector = Icons.Outlined.Refresh,
+                    contentDescription = null,
+                    modifier = Modifier.size(17.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Update Filters Now", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShieldStatBox(
+    value: String,
+    label: String,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(YtBackgroundTint())
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+    ) {
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+            color = YtTextPrimary
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = YtTextSecondary,
+            maxLines = 1
+        )
+    }
+}
+
+private fun formatUpdatedTime(timestampMs: Long): String {
+    if (timestampMs <= 0L) return "Bundled baseline"
+    val formatter = SimpleDateFormat("MMM d, HH:mm", Locale.getDefault())
+    return formatter.format(Date(timestampMs))
 }
 
 @Composable

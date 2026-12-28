@@ -157,6 +157,7 @@ private fun MyTubeAppShell(
     val currentRoute = backStackEntry?.destination?.route
     val playerUiState by playerViewModel.uiState.collectAsStateWithLifecycle()
     val accountPrefs by accountViewModel.preferences.collectAsStateWithLifecycle()
+    val isUpdatingFilters by accountViewModel.isUpdatingFilters.collectAsStateWithLifecycle()
 
     var showAccountSheet by remember { mutableStateOf(false) }
 
@@ -174,6 +175,7 @@ private fun MyTubeAppShell(
     if (showAccountSheet) {
         AccountBottomSheet(
             preferences = accountPrefs,
+            isUpdatingFilters = isUpdatingFilters,
             onSignInClick = {
                 showAccountSheet = false
                 playerViewModel.minimize()
@@ -190,6 +192,21 @@ private fun MyTubeAppShell(
                 accountViewModel.signOut {
                     showAccountSheet = false
                     showMessage("Signed out")
+                }
+            },
+            onToggleAdBlock = { enabled ->
+                accountViewModel.setAdBlockEnabled(enabled)
+                showMessage(if (enabled) "MyTube Shields enabled" else "MyTube Shields paused")
+            },
+            onUpdateFiltersClick = {
+                accountViewModel.updateFiltersNow { result ->
+                    showMessage(
+                        if (result.success) {
+                            "Filter lists updated (${result.ruleCount} rules active)"
+                        } else {
+                            result.message
+                        }
+                    )
                 }
             },
             onSelectQuality = { quality ->
