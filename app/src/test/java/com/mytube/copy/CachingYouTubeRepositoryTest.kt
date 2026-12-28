@@ -113,8 +113,25 @@ class CachingYouTubeRepositoryTest {
         override suspend fun countByCategory(category: String): Int =
             rows.value.count { it.category == category }
 
+        override suspend fun getMaxPositionIndex(category: String): Int =
+            rows.value.filter { it.category == category }.maxOfOrNull { it.positionIndex } ?: -1
+
         override suspend fun deleteByCategory(category: String) {
             rows.value = rows.value.filterNot { it.category == category }
+        }
+
+        override suspend fun clearAll() {
+            rows.value = emptyList()
+        }
+
+        override suspend fun pruneToLatest(maxEntries: Int) {
+            val keepIds = rows.value
+                .sortedByDescending { it.cachedAtTimestamp }
+                .map { it.videoId }
+                .distinct()
+                .take(maxEntries)
+                .toSet()
+            rows.value = rows.value.filter { it.videoId in keepIds }
         }
 
         override suspend fun insertAll(videos: List<CachedVideoEntity>) {

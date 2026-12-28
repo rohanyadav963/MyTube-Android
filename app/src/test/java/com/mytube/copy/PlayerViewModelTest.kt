@@ -113,6 +113,7 @@ class PlayerViewModelTest {
     @Test
     fun `posting comment prepends comment to active thread`() = runTest(testDispatcher) {
         viewModel.postComment("Awesome Phase 1 build!")
+        advanceUntilIdle()
         assertEquals("Awesome Phase 1 build!", viewModel.uiState.value.comments.first().text)
     }
 
