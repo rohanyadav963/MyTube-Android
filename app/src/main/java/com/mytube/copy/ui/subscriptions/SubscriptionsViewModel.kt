@@ -30,13 +30,12 @@ class SubscriptionsViewModel @Inject constructor(
     val libraryStore: UserLibraryStore
 ) : ViewModel() {
 
-    private val allVideos = MutableStateFlow<List<VideoItem>>(emptyList())
     private val allChannels = MutableStateFlow<List<ChannelItem>>(emptyList())
     private val selectedChannelId = MutableStateFlow<String?>(null)
     private val isLoading = MutableStateFlow(true)
 
     val uiState: StateFlow<SubscriptionsUiState> = combine(
-        allVideos,
+        repository.observeHomeFeed(FeedCategory.ALL),
         allChannels,
         selectedChannelId,
         libraryStore.state,
@@ -48,12 +47,16 @@ class SubscriptionsViewModel @Inject constructor(
             .filter { it.id !in library.hiddenVideoIds }
             .filter { selectedId == null || it.channelId == selectedId }
             .sortedByDescending { it.publishedTimestamp }
+            .map { video ->
+                val progress = library.watchProgressByVideoId[video.id]
+                if (progress != null) video.copy(watchProgress = progress) else video
+            }
 
         SubscriptionsUiState(
             subscribedChannels = subscribed,
             selectedChannelId = if (subscribed.any { it.id == selectedId }) selectedId else null,
             videos = filteredVideos,
-            isLoading = loading
+            isLoading = loading && filteredVideos.isEmpty()
         )
     }.stateIn(
         scope = viewModelScope,
@@ -78,11 +81,12 @@ class SubscriptionsViewModel @Inject constructor(
     private fun loadData() {
         viewModelScope.launch {
             isLoading.value = true
-            val channels = repository.getChannels()
-            val videos = repository.getHomeFeed(FeedCategory.ALL)
-            allChannels.value = channels
-            allVideos.value = videos
-            isLoading.value = false
+            try {
+                allChannels.value = repository.getChannels()
+                repository.refreshHomeFeed(FeedCategory.ALL)
+            } finally {
+                isLoading.value = false
+            }
         }
     }
 }

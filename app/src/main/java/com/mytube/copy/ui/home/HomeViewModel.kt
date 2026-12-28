@@ -2,34 +2,58 @@ package com.mytube.copy.ui.home
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.mytube.copy.domain.model.FeedCategory
 import com.mytube.copy.domain.model.VideoItem
 import com.mytube.copy.domain.repository.YouTubeRepository
 import com.mytube.copy.ui.state.UserLibraryStore
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class HomeViewModel @Inject constructor(
     private val repository: YouTubeRepository,
     val libraryStore: UserLibraryStore
 ) : ViewModel() {
 
-    private val _rawState = MutableStateFlow(HomeUiState())
+    private val selectedCategory = MutableStateFlow(FeedCategory.ALL)
+    private val isRefreshing = MutableStateFlow(false)
+    private val hasLoadedOnce = MutableStateFlow(false)
+    private val errorMessage = MutableStateFlow<String?>(null)
+
+    private val cachedVideos = selectedCategory.flatMapLatest { category ->
+        repository.observeHomeFeed(category)
+    }
 
     val uiState: StateFlow<HomeUiState> = combine(
-        _rawState,
-        libraryStore.state
-    ) { raw, library ->
-        raw.copy(
-            videos = raw.videos.filterNot { it.id in library.hiddenVideoIds }
+        selectedCategory,
+        cachedVideos,
+        libraryStore.state,
+        isRefreshing,
+        combine(hasLoadedOnce, errorMessage) { loaded, err -> loaded to err }
+    ) { category, videos, library, refreshing, (loaded, error) ->
+        val hydrated = videos
+            .filterNot { it.id in library.hiddenVideoIds }
+            .map { video ->
+                val persistedProgress = library.watchProgressByVideoId[video.id]
+                if (persistedProgress != null) video.copy(watchProgress = persistedProgress) else video
+            }
+        HomeUiState(
+            selectedCategory = category,
+            videos = hydrated,
+            // Show shimmer ONLY when Room cache is empty and initial fetch hasn't finished yet.
+            isLoading = hydrated.isEmpty() && !loaded,
+            isRefreshing = refreshing,
+            errorMessage = error
         )
     }.stateIn(
         scope = viewModelScope,
@@ -40,19 +64,18 @@ class HomeViewModel @Inject constructor(
     val libraryState = libraryStore.state
 
     init {
-        loadCategory(_rawState.value.selectedCategory, isRefresh = false)
+        refreshInBackground(FeedCategory.ALL, userTriggered = false)
     }
 
     fun selectCategory(category: String) {
-        if (category == _rawState.value.selectedCategory && _rawState.value.videos.isNotEmpty()) {
-            return
-        }
-        _rawState.update { it.copy(selectedCategory = category) }
-        loadCategory(category, isRefresh = false)
+        if (category == selectedCategory.value) return
+        selectedCategory.value = category
+        hasLoadedOnce.value = false
+        refreshInBackground(category, userTriggered = false)
     }
 
     fun refresh() {
-        loadCategory(_rawState.value.selectedCategory, isRefresh = true)
+        refreshInBackground(selectedCategory.value, userTriggered = true)
     }
 
     fun toggleWatchLater(video: VideoItem): Boolean {
@@ -63,32 +86,17 @@ class HomeViewModel @Inject constructor(
         libraryStore.hideVideo(videoId)
     }
 
-    private fun loadCategory(category: String, isRefresh: Boolean) {
+    private fun refreshInBackground(category: String, userTriggered: Boolean) {
         viewModelScope.launch {
-            _rawState.update {
-                it.copy(
-                    isLoading = !isRefresh,
-                    isRefreshing = isRefresh,
-                    errorMessage = null
-                )
-            }
+            if (userTriggered) isRefreshing.value = true
+            errorMessage.update { null }
             try {
-                val items = repository.getHomeFeed(category)
-                _rawState.update {
-                    it.copy(
-                        videos = items,
-                        isLoading = false,
-                        isRefreshing = false
-                    )
-                }
+                repository.refreshHomeFeed(category)
             } catch (t: Throwable) {
-                _rawState.update {
-                    it.copy(
-                        isLoading = false,
-                        isRefreshing = false,
-                        errorMessage = t.message ?: "Unable to load feed"
-                    )
-                }
+                errorMessage.value = t.message ?: "Unable to refresh feed"
+            } finally {
+                hasLoadedOnce.value = true
+                if (userTriggered) isRefreshing.value = false
             }
         }
     }

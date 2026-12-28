@@ -268,8 +268,10 @@ fun SearchScreen(
                         key = { "res_${it.id}" }
                     ) { video ->
                         val isSaved = libraryState.watchLaterVideos.any { it.id == video.id }
+                        val displayVideo = libraryState.watchProgressByVideoId[video.id]
+                            ?.let { video.copy(watchProgress = it) } ?: video
                         VideoCard(
-                            video = video,
+                            video = displayVideo,
                             isSavedToWatchLater = isSaved,
                             onClick = {
                                 keyboard?.hide()

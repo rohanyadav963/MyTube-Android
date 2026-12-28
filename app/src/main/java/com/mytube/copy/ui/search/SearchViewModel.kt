@@ -68,7 +68,8 @@ class SearchViewModel @Inject constructor(
     }
 
     fun toggleSubscribe(channelId: String) {
-        libraryStore.toggleSubscription(channelId)
+        val channel = _uiState.value.matchingChannels.firstOrNull { it.id == channelId }
+        libraryStore.toggleSubscription(channelId, channel)
     }
 
     fun toggleWatchLater(video: VideoItem): Boolean = libraryStore.toggleWatchLater(video)

@@ -8,6 +8,9 @@ import com.mytube.copy.data.local.dao.SavedPlaylistDao
 import com.mytube.copy.data.local.dao.SearchHistoryDao
 import com.mytube.copy.data.local.dao.SubscribedChannelDao
 import com.mytube.copy.data.local.dao.WatchHistoryDao
+import com.mytube.copy.ui.state.RoomLibraryPersistence
+import com.mytube.copy.ui.state.UserLibraryPersistence
+import dagger.Binds
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -19,6 +22,17 @@ import javax.inject.Singleton
 @Qualifier
 @Retention(AnnotationRetention.BINARY)
 annotation class RemoteDataSource
+
+@Module
+@InstallIn(SingletonComponent::class)
+abstract class PersistenceBindingModule {
+
+    @Binds
+    @Singleton
+    abstract fun bindUserLibraryPersistence(
+        impl: RoomLibraryPersistence
+    ): UserLibraryPersistence
+}
 
 @Module
 @InstallIn(SingletonComponent::class)

@@ -2,17 +2,13 @@ package com.mytube.copy.ui.library
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.mytube.copy.domain.model.FeedCategory
 import com.mytube.copy.domain.model.VideoItem
-import com.mytube.copy.domain.repository.YouTubeRepository
 import com.mytube.copy.ui.state.UserLibraryStore
 import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 data class LibraryUiState(
@@ -24,37 +20,27 @@ data class LibraryUiState(
 
 @HiltViewModel
 class LibraryViewModel @Inject constructor(
-    private val repository: YouTubeRepository,
     val libraryStore: UserLibraryStore
 ) : ViewModel() {
 
-    private val catalog = MutableStateFlow<List<VideoItem>>(emptyList())
-
-    val uiState: StateFlow<LibraryUiState> = combine(
-        catalog,
-        libraryStore.state
-    ) { allVideos, library ->
-        val liked = allVideos.filter { it.id in library.likedVideoIds }
-        val fallbackHistory = if (library.watchHistory.isEmpty()) {
-            allVideos.filter { it.watchProgress > 0.05f }
-        } else {
-            library.watchHistory
+    val uiState: StateFlow<LibraryUiState> = libraryStore.state
+        .map { library ->
+            LibraryUiState(
+                watchHistory = library.watchHistory,
+                likedVideos = library.likedVideos.map { video ->
+                    val progress = library.watchProgressByVideoId[video.id]
+                    if (progress != null) video.copy(watchProgress = progress) else video
+                },
+                watchLaterVideos = library.watchLaterVideos.map { video ->
+                    val progress = library.watchProgressByVideoId[video.id]
+                    if (progress != null) video.copy(watchProgress = progress) else video
+                },
+                subscribedCount = library.subscribedChannelIds.size
+            )
         }
-        LibraryUiState(
-            watchHistory = fallbackHistory,
-            likedVideos = liked,
-            watchLaterVideos = library.watchLaterVideos,
-            subscribedCount = library.subscribedChannelIds.size
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = LibraryUiState()
         )
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = LibraryUiState()
-    )
-
-    init {
-        viewModelScope.launch {
-            catalog.value = repository.getHomeFeed(FeedCategory.ALL)
-        }
-    }
 }

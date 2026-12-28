@@ -3,6 +3,8 @@ package com.mytube.copy.ui.player
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.Player
+import com.mytube.copy.data.local.preferences.UserPreferencesManager
+import com.mytube.copy.domain.model.ChannelItem
 import com.mytube.copy.domain.model.CommentItem
 import com.mytube.copy.domain.model.PlayerState
 import com.mytube.copy.domain.model.VideoItem
@@ -15,16 +17,43 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 @HiltViewModel
-class PlayerViewModel @Inject constructor(
+class PlayerViewModel internal constructor(
     private val repository: YouTubeRepository,
     val libraryStore: UserLibraryStore,
-    private val playerEngine: PlayerEngine
+    private val playerEngine: PlayerEngine,
+    private val preferencesManager: UserPreferencesManager?
 ) : ViewModel() {
+
+    @Inject
+    constructor(
+        repository: YouTubeRepository,
+        libraryStore: UserLibraryStore,
+        playerEngine: PlayerEngine,
+        preferencesManager: UserPreferencesManager
+    ) : this(
+        repository = repository,
+        libraryStore = libraryStore,
+        playerEngine = playerEngine,
+        preferencesManager = preferencesManager as UserPreferencesManager?
+    )
+
+    /** Convenience constructor for JVM unit tests without Android DataStore Context. */
+    constructor(
+        repository: YouTubeRepository,
+        libraryStore: UserLibraryStore,
+        playerEngine: PlayerEngine
+    ) : this(
+        repository = repository,
+        libraryStore = libraryStore,
+        playerEngine = playerEngine,
+        preferencesManager = null
+    )
 
     private val _uiState = MutableStateFlow(PlayerUiState())
     val uiState: StateFlow<PlayerUiState> = _uiState.asStateFlow()
@@ -35,9 +64,24 @@ class PlayerViewModel @Inject constructor(
     private val historyStack = ArrayDeque<VideoItem>()
     private var loadJob: Job? = null
     private var progressJob: Job? = null
-    private var lastSavedProgress = -1f
+    private var lastSavedProgressMs = -1L
 
     init {
+        preferencesManager?.let { prefs ->
+            viewModelScope.launch {
+                val initial = prefs.preferencesFlow.first()
+                _uiState.update {
+                    it.copy(
+                        selectedQuality = initial.defaultPlaybackQuality,
+                        autoplayEnabled = initial.autoplayEnabled,
+                        playbackSpeed = initial.defaultPlaybackSpeed
+                    )
+                }
+                playerEngine.setPlaybackSpeed(initial.defaultPlaybackSpeed)
+                playerEngine.setMaxVideoHeight(qualityToMaxHeight(initial.defaultPlaybackQuality))
+            }
+        }
+
         playerEngine.setListener { event ->
             _uiState.update { state ->
                 state.copy(
@@ -53,6 +97,7 @@ class PlayerViewModel @Inject constructor(
                 startProgressTicker()
             } else {
                 progressJob?.cancel()
+                persistCurrentProgress(force = true)
             }
             if (event.ended && _uiState.value.autoplayEnabled && _uiState.value.playerState != PlayerState.HIDDEN) {
                 playNext()
@@ -66,12 +111,14 @@ class PlayerViewModel @Inject constructor(
             expand()
             return
         }
+        persistCurrentProgress(force = true)
         if (pushToBackStack && current != null && current.id != video.id) {
             historyStack.addLast(current)
             if (historyStack.size > 25) historyStack.removeFirst()
         }
 
-        lastSavedProgress = -1f
+        lastSavedProgressMs = -1L
+        val resumeMs = libraryStore.getLastPlaybackPositionMs(video.id)
         libraryStore.recordWatched(video)
 
         _uiState.update {
@@ -115,6 +162,14 @@ class PlayerViewModel @Inject constructor(
                 playerEngine.load(video, stream, autoPlay = true)
                 playerEngine.setPlaybackSpeed(_uiState.value.playbackSpeed)
                 playerEngine.setCaptionsEnabled(_uiState.value.captionsEnabled)
+                playerEngine.setMaxVideoHeight(qualityToMaxHeight(_uiState.value.selectedQuality))
+
+                // Resume from Room watch history when saved position is meaningful (>5s and <95%).
+                if (!video.isLive && resumeMs > 5_000L &&
+                    (video.durationMs <= 0L || resumeMs < (video.durationMs * 0.95f).toLong())
+                ) {
+                    playerEngine.seekTo(resumeMs)
+                }
             } catch (t: Throwable) {
                 _uiState.update {
                     it.copy(
@@ -129,18 +184,22 @@ class PlayerViewModel @Inject constructor(
     fun togglePlayPause() {
         if (_uiState.value.isPlaying) {
             playerEngine.pause()
+            persistCurrentProgress(force = true)
         } else {
             playerEngine.play()
         }
     }
 
     fun pausePlayback() {
+        persistCurrentProgress(force = true)
         playerEngine.pause()
     }
 
     fun seekTo(positionMs: Long) {
-        playerEngine.seekTo(positionMs)
-        _uiState.update { it.copy(currentPositionMs = positionMs.coerceAtLeast(0L)) }
+        val clamped = positionMs.coerceAtLeast(0L)
+        playerEngine.seekTo(clamped)
+        _uiState.update { it.copy(currentPositionMs = clamped) }
+        persistCurrentProgress(force = true)
     }
 
     fun seekBy(deltaMs: Long) {
@@ -152,6 +211,7 @@ class PlayerViewModel @Inject constructor(
                 bufferedPositionMs = snap.bufferedPositionMs
             )
         }
+        persistCurrentProgress(force = true)
     }
 
     fun playNext() {
@@ -170,7 +230,11 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun toggleAutoplay() {
-        _uiState.update { it.copy(autoplayEnabled = !it.autoplayEnabled) }
+        val next = !_uiState.value.autoplayEnabled
+        _uiState.update { it.copy(autoplayEnabled = next) }
+        preferencesManager?.let { prefs ->
+            viewModelScope.launch { prefs.setAutoplayEnabled(next) }
+        }
     }
 
     fun toggleCaptions() {
@@ -180,19 +244,19 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun selectQuality(quality: String) {
-        val maxHeight = when (quality) {
-            "1080p" -> 1080
-            "720p" -> 720
-            "480p" -> 480
-            else -> null
-        }
         _uiState.update { it.copy(selectedQuality = quality) }
-        playerEngine.setMaxVideoHeight(maxHeight)
+        playerEngine.setMaxVideoHeight(qualityToMaxHeight(quality))
+        preferencesManager?.let { prefs ->
+            viewModelScope.launch { prefs.setDefaultPlaybackQuality(quality) }
+        }
     }
 
     fun setPlaybackSpeed(speed: Float) {
         _uiState.update { it.copy(playbackSpeed = speed, isTempFastSpeed = false) }
         playerEngine.setPlaybackSpeed(speed)
+        preferencesManager?.let { prefs ->
+            viewModelScope.launch { prefs.setDefaultPlaybackSpeed(speed) }
+        }
     }
 
     fun setTempFastForward(active: Boolean) {
@@ -209,6 +273,7 @@ class PlayerViewModel @Inject constructor(
 
     fun minimize() {
         if (_uiState.value.currentVideo != null) {
+            persistCurrentProgress(force = true)
             _uiState.update {
                 it.copy(
                     playerState = PlayerState.MINIMIZED,
@@ -236,6 +301,7 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun dismiss() {
+        persistCurrentProgress(force = true)
         loadJob?.cancel()
         progressJob?.cancel()
         playerEngine.stopAndClear()
@@ -251,18 +317,25 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun toggleSubscription() {
-        val channelId = _uiState.value.currentVideo?.channelId ?: return
-        libraryStore.toggleSubscription(channelId)
+        val video = _uiState.value.currentVideo ?: return
+        val channel = ChannelItem(
+            id = video.channelId,
+            name = video.channelName,
+            handle = "@${video.channelName.lowercase().replace(" ", "")}",
+            avatarUrl = video.channelAvatarUrl,
+            subscriberCount = video.subscriberCount
+        )
+        libraryStore.toggleSubscription(video.channelId, channel)
     }
 
     fun toggleLike() {
-        val videoId = _uiState.value.currentVideo?.id ?: return
-        libraryStore.toggleLike(videoId)
+        val video = _uiState.value.currentVideo ?: return
+        libraryStore.toggleLike(video.id, video)
     }
 
     fun toggleDislike() {
-        val videoId = _uiState.value.currentVideo?.id ?: return
-        libraryStore.toggleDislike(videoId)
+        val video = _uiState.value.currentVideo ?: return
+        libraryStore.toggleDislike(video.id, video)
     }
 
     fun toggleWatchLater(video: VideoItem): Boolean = libraryStore.toggleWatchLater(video)
@@ -302,19 +375,36 @@ class PlayerViewModel @Inject constructor(
                         durationMs = if (snap.durationMs > 0L) snap.durationMs else it.durationMs
                     )
                 }
-                val video = current.currentVideo
-                if (video != null && !video.isLive && snap.durationMs > 0L) {
-                    val progress = snap.currentPositionMs.toFloat() / snap.durationMs.toFloat()
-                    if (kotlin.math.abs(progress - lastSavedProgress) >= 0.02f) {
-                        lastSavedProgress = progress
-                        libraryStore.updateWatchProgress(video.id, progress)
-                    }
-                }
+                persistCurrentProgress(force = false)
             }
         }
     }
 
+    private fun persistCurrentProgress(force: Boolean) {
+        val current = _uiState.value
+        val video = current.currentVideo ?: return
+        if (video.isLive) return
+        val positionMs = current.currentPositionMs
+        val durationMs = if (current.durationMs > 0L) current.durationMs else video.durationMs
+        if (positionMs <= 0L && !force) return
+        if (!force && lastSavedProgressMs >= 0L &&
+            kotlin.math.abs(positionMs - lastSavedProgressMs) < 2_000L
+        ) {
+            return
+        }
+        lastSavedProgressMs = positionMs
+        libraryStore.updateWatchProgress(video, positionMs, durationMs)
+    }
+
+    private fun qualityToMaxHeight(quality: String): Int? = when (quality) {
+        "1080p" -> 1080
+        "720p" -> 720
+        "480p" -> 480
+        else -> null
+    }
+
     override fun onCleared() {
+        persistCurrentProgress(force = true)
         loadJob?.cancel()
         progressJob?.cancel()
         playerEngine.release()
