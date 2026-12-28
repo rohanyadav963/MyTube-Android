@@ -17,7 +17,10 @@ interface YouTubeRepository {
     }
 
     suspend fun getHomeFeed(category: String): List<VideoItem>
+    suspend fun loadMoreHomeFeed(category: String = com.mytube.copy.domain.model.FeedCategory.ALL): List<VideoItem> = emptyList()
     suspend fun searchVideos(query: String): List<VideoItem>
+    suspend fun loadMoreSearchResults(query: String = ""): List<VideoItem> = emptyList()
+    suspend fun clearHomeCache() {}
     suspend fun getRelatedVideos(videoId: String): List<VideoItem>
     suspend fun getComments(videoId: String): List<CommentItem>
     suspend fun getStreamData(videoId: String): StreamData

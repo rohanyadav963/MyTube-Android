@@ -27,6 +27,8 @@ class HomeViewModel @Inject constructor(
 
     private val selectedCategory = MutableStateFlow(FeedCategory.ALL)
     private val isRefreshing = MutableStateFlow(false)
+    private val isLoadingMore = MutableStateFlow(false)
+    private val canLoadMore = MutableStateFlow(true)
     private val hasLoadedOnce = MutableStateFlow(false)
     private val errorMessage = MutableStateFlow<String?>(null)
 
@@ -38,9 +40,9 @@ class HomeViewModel @Inject constructor(
         selectedCategory,
         cachedVideos,
         libraryStore.state,
-        isRefreshing,
+        combine(isRefreshing, isLoadingMore, canLoadMore) { ref, more, can -> Triple(ref, more, can) },
         combine(hasLoadedOnce, errorMessage) { loaded, err -> loaded to err }
-    ) { category, videos, library, refreshing, (loaded, error) ->
+    ) { category, videos, library, (refreshing, loadingMore, moreAvailable), (loaded, error) ->
         val hydrated = videos
             .filterNot { it.id in library.hiddenVideoIds }
             .map { video ->
@@ -53,6 +55,8 @@ class HomeViewModel @Inject constructor(
             // Show shimmer ONLY when Room cache is empty and initial fetch hasn't finished yet.
             isLoading = hydrated.isEmpty() && !loaded,
             isRefreshing = refreshing,
+            isLoadingMore = loadingMore,
+            canLoadMore = moreAvailable,
             errorMessage = error
         )
     }.stateIn(
@@ -71,11 +75,31 @@ class HomeViewModel @Inject constructor(
         if (category == selectedCategory.value) return
         selectedCategory.value = category
         hasLoadedOnce.value = false
+        canLoadMore.value = true
         refreshInBackground(category, userTriggered = false)
     }
 
     fun refresh() {
+        canLoadMore.value = true
         refreshInBackground(selectedCategory.value, userTriggered = true)
+    }
+
+    fun loadMore() {
+        if (isLoadingMore.value || isRefreshing.value || !canLoadMore.value) return
+        val category = selectedCategory.value
+        viewModelScope.launch {
+            isLoadingMore.value = true
+            try {
+                val added = repository.loadMoreHomeFeed(category)
+                if (added.isEmpty()) {
+                    canLoadMore.value = false
+                }
+            } catch (_: Throwable) {
+                canLoadMore.value = false
+            } finally {
+                isLoadingMore.value = false
+            }
+        }
     }
 
     fun toggleWatchLater(video: VideoItem): Boolean {

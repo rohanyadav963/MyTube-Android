@@ -65,6 +65,8 @@ import com.mytube.copy.ui.util.FormatUtils
 fun SubscriptionsScreen(
     bottomContentPadding: Dp,
     isLoggedIn: Boolean,
+    accountName: String? = null,
+    accountAvatarUrl: String? = null,
     onAccountClick: () -> Unit,
     onVideoClick: (VideoItem) -> Unit,
     onSearchClick: () -> Unit,
@@ -104,18 +106,30 @@ fun SubscriptionsScreen(
                             .clickable(onClick = onAccountClick),
                         contentAlignment = Alignment.Center
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .background(YtAccentRed),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "M",
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                color = YtTextPrimary
+                        if (isLoggedIn && !accountAvatarUrl.isNullOrBlank()) {
+                            AsyncImage(
+                                model = accountAvatarUrl,
+                                contentDescription = accountName ?: "Account",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(YtSurfaceElevated)
                             )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(YtAccentRed),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = (accountName?.firstOrNull() ?: 'M').uppercase(),
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = YtTextPrimary
+                                )
+                            }
                         }
                         if (isLoggedIn) {
                             Box(

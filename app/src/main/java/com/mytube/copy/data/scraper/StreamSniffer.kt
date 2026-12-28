@@ -208,29 +208,47 @@ class SniffedStreamAccumulator(
         val video = bestVideoUrl
         val audio = bestAudioUrl
         val muxed = bestMuxedUrl
+        val isMp4Pair = video != null && audio != null &&
+            StreamSniffer.isMp4Preferred(video) &&
+            StreamSniffer.isMp4Preferred(audio)
 
         return when {
-            video != null && audio != null -> StreamData(
+            // Prefer compatible H.264/AVC1 MP4 video + AAC MP4 audio pair when available,
+            // retaining muxed stream as instant progressive fallback on decoder error.
+            isMp4Pair -> StreamData(
                 videoId = videoId,
-                videoUrl = video,
+                videoUrl = video!!,
                 audioUrl = audio,
+                fallbackMuxedUrl = muxed,
                 qualities = listOf("Auto", "1080p", "720p", "480p"),
                 captionsAvailable = true,
                 requestHeaders = capturedHeaders
             )
+            // When adaptive streams are AV1/VP9/Opus and a clean muxed MP4 (itag 18/22) exists,
+            // use the muxed ProgressiveMediaSource to avoid hardware decoder crashes / black screens.
             muxed != null -> StreamData(
                 videoId = videoId,
                 videoUrl = muxed,
                 audioUrl = null,
+                fallbackMuxedUrl = muxed,
                 qualities = listOf("Auto", "720p", "480p"),
                 captionsAvailable = true,
                 requestHeaders = capturedHeaders
             )
-            // Never return a silent video-only stream without audio when a muxed fallback is absent.
+            video != null && audio != null -> StreamData(
+                videoId = videoId,
+                videoUrl = video,
+                audioUrl = audio,
+                fallbackMuxedUrl = null,
+                qualities = listOf("Auto", "1080p", "720p", "480p"),
+                captionsAvailable = true,
+                requestHeaders = capturedHeaders
+            )
             video != null -> StreamData(
                 videoId = videoId,
                 videoUrl = video,
                 audioUrl = null,
+                fallbackMuxedUrl = null,
                 qualities = listOf("Auto", "1080p", "720p", "480p"),
                 captionsAvailable = true,
                 requestHeaders = capturedHeaders

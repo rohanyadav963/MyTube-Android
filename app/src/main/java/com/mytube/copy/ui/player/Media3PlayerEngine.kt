@@ -2,6 +2,8 @@ package com.mytube.copy.ui.player
 
 import android.content.Context
 import android.net.Uri
+import android.util.Log
+import android.webkit.CookieManager
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -17,15 +19,19 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.session.MediaSession
 import com.mytube.copy.domain.model.StreamData
 import com.mytube.copy.domain.model.VideoItem
+import com.mytube.copy.ui.account.SessionCookieUtils
 
 /**
  * Media3 ExoPlayer + MediaSession wrapper built strictly on ApplicationContext.
- * Supports captured HTTP headers (`User-Agent`, `Referer`, `Cookie`), DASH/adaptive
- * separate video+audio merging via [MergingMediaSource], and HTTP 403 error detection
- * for automatic stream re-sniff recovery.
+ *
+ * Uses streaming-only memory buffers via [DefaultLoadControl] (no unbounded temp files),
+ * attaches `User-Agent`, `Referer`, and `Cookie` headers (with `CookieManager` fallback),
+ * uses [ProgressiveMediaSource] for muxed MP4 streams and [MergingMediaSource] for
+ * compatible H.264/AAC pairs, and reports playback errors cleanly for auto-recovery.
  */
 @OptIn(UnstableApi::class)
 class Media3PlayerEngine(
@@ -48,10 +54,12 @@ class Media3PlayerEngine(
             DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
                     15_000,
-                    50_000,
+                    40_000,
                     1_500,
                     3_000
                 )
+                .setTargetBufferBytes(24 * 1024 * 1024)
+                .setPrioritizeTimeOverSizeThresholds(true)
                 .build()
         )
         .build()
@@ -71,16 +79,18 @@ class Media3PlayerEngine(
 
         override fun onPlayerError(error: PlaybackException) {
             val is403 = isHttp403Error(error)
+            Log.e(TAG, "ExoPlayer error (code=${error.errorCodeName}, is403=$is403): ${error.message}", error)
             eventCallback?.invoke(
                 snapshot().copy(
                     isBuffering = false,
                     isPlaying = false,
                     errorMessage = if (is403) {
-                        "Refreshing expired stream link..."
+                        "Retrying stream..."
                     } else {
-                        error.localizedMessage ?: "Playback error"
+                        "Retrying stream..."
                     },
-                    isHttp403 = is403
+                    isHttp403 = is403,
+                    isPlaybackError = true
                 )
             )
         }
@@ -98,52 +108,85 @@ class Media3PlayerEngine(
     }
 
     override fun load(video: VideoItem, streamData: StreamData, autoPlay: Boolean) {
-        val dataSourceFactory = buildHttpDataSourceFactory(streamData.requestHeaders)
-        val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
+        try {
+            val dataSourceFactory = buildHttpDataSourceFactory(streamData.requestHeaders)
+            val progressiveFactory = ProgressiveMediaSource.Factory(dataSourceFactory)
+            val adaptiveFactory = DefaultMediaSourceFactory(dataSourceFactory)
 
-        val metadata = MediaMetadata.Builder()
-            .setTitle(video.title)
-            .setArtist(video.channelName)
-            .setArtworkUri(Uri.parse(video.thumbnailUrl))
-            .build()
+            val metadata = MediaMetadata.Builder()
+                .setTitle(video.title)
+                .setArtist(video.channelName)
+                .setArtworkUri(Uri.parse(video.thumbnailUrl))
+                .build()
 
-        val videoItem = MediaItem.Builder()
-            .setMediaId(video.id)
-            .setUri(Uri.parse(streamData.videoUrl))
-            .setMediaMetadata(metadata)
-            .build()
+            val videoItem = MediaItem.Builder()
+                .setMediaId(video.id)
+                .setUri(Uri.parse(streamData.videoUrl))
+                .setMediaMetadata(metadata)
+                .build()
 
-        val audioUrl = streamData.audioUrl
-        if (!audioUrl.isNullOrBlank()) {
-            val videoSource = mediaSourceFactory.createMediaSource(videoItem)
-            val audioSource = mediaSourceFactory.createMediaSource(
-                MediaItem.fromUri(Uri.parse(audioUrl))
+            val audioUrl = streamData.audioUrl
+            if (!audioUrl.isNullOrBlank()) {
+                val videoSource = adaptiveFactory.createMediaSource(videoItem)
+                val audioSource = adaptiveFactory.createMediaSource(
+                    MediaItem.fromUri(Uri.parse(audioUrl))
+                )
+                exoPlayer.setMediaSource(MergingMediaSource(videoSource, audioSource))
+            } else {
+                val isHlsOrDash = streamData.videoUrl.contains(".m3u8", ignoreCase = true) ||
+                    streamData.videoUrl.contains(".mpd", ignoreCase = true)
+                val source = if (isHlsOrDash) {
+                    adaptiveFactory.createMediaSource(videoItem)
+                } else {
+                    progressiveFactory.createMediaSource(videoItem)
+                }
+                exoPlayer.setMediaSource(source)
+            }
+
+            exoPlayer.prepare()
+            exoPlayer.playWhenReady = autoPlay
+            emitSnapshot()
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed to load stream for videoId=${video.id}", t)
+            eventCallback?.invoke(
+                snapshot().copy(
+                    isBuffering = false,
+                    isPlaying = false,
+                    errorMessage = "Retrying stream...",
+                    isPlaybackError = true
+                )
             )
-            exoPlayer.setMediaSource(MergingMediaSource(videoSource, audioSource))
-        } else {
-            exoPlayer.setMediaSource(mediaSourceFactory.createMediaSource(videoItem))
         }
-
-        exoPlayer.prepare()
-        exoPlayer.playWhenReady = autoPlay
-        emitSnapshot()
     }
 
     private fun buildHttpDataSourceFactory(
         headers: Map<String, String>
     ): DefaultHttpDataSource.Factory {
-        val factory = DefaultHttpDataSource.Factory()
+        val mergedHeaders = LinkedHashMap<String, String>(headers)
+        if (mergedHeaders["User-Agent"].isNullOrBlank()) {
+            mergedHeaders["User-Agent"] = SessionCookieUtils.MOBILE_CHROME_USER_AGENT
+        }
+        if (mergedHeaders["Referer"].isNullOrBlank()) {
+            mergedHeaders["Referer"] = "https://www.youtube.com/"
+        }
+        if (mergedHeaders["Cookie"].isNullOrBlank()) {
+            val cookie = runCatching {
+                val cm = CookieManager.getInstance()
+                cm.getCookie("https://m.youtube.com")
+                    ?: cm.getCookie("https://youtube.com")
+                    ?: cm.getCookie("https://www.youtube.com")
+            }.getOrNull()
+            if (!cookie.isNullOrBlank()) {
+                mergedHeaders["Cookie"] = cookie
+            }
+        }
+
+        return DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(12_000)
             .setReadTimeoutMs(20_000)
-
-        headers["User-Agent"]?.takeIf { it.isNotBlank() }?.let { ua ->
-            factory.setUserAgent(ua)
-        }
-        if (headers.isNotEmpty()) {
-            factory.setDefaultRequestProperties(headers)
-        }
-        return factory
+            .setUserAgent(mergedHeaders["User-Agent"])
+            .setDefaultRequestProperties(mergedHeaders)
     }
 
     private fun isHttp403Error(error: PlaybackException): Boolean {
@@ -156,6 +199,10 @@ class Media3PlayerEngine(
         }
         return error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS &&
             error.message?.contains("403") == true
+    }
+
+    companion object {
+        private const val TAG = "Media3PlayerEngine"
     }
 
     override fun play() {

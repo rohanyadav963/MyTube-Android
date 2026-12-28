@@ -46,6 +46,129 @@ object YouTubeJsonParser {
         }
     }
 
+    data class ChannelOwnerMeta(
+        val avatarUrl: String = "",
+        val subscriberCount: String = ""
+    )
+
+    data class AccountProfileMeta(
+        val displayName: String? = null,
+        val avatarUrl: String? = null
+    )
+
+    fun parseWatchOwnerFromInitialData(jsonText: String?): ChannelOwnerMeta {
+        if (jsonText.isNullOrBlank()) return ChannelOwnerMeta()
+        val root = runCatching { JsonParser.parseString(jsonText) }.getOrNull() ?: return ChannelOwnerMeta()
+        var avatar = ""
+        var subs = ""
+
+        fun walk(el: JsonElement?, depth: Int) {
+            if (el == null || depth > 24 || (avatar.isNotBlank() && subs.isNotBlank())) return
+            when {
+                el.isJsonObject -> {
+                    val obj = el.asJsonObject
+                    obj.getAsJsonObjectOrNull("videoOwnerRenderer")?.let { owner ->
+                        if (avatar.isBlank()) {
+                            avatar = owner.getAsJsonObjectOrNull("thumbnail")
+                                ?.extractFirstThumbnailUrl().orEmpty()
+                        }
+                        if (subs.isBlank()) {
+                            subs = owner.extractText("subscriberCountText").orEmpty()
+                        }
+                    }
+                    obj.getAsJsonObjectOrNull("slimOwnerRenderer")?.let { owner ->
+                        if (avatar.isBlank()) {
+                            avatar = owner.getAsJsonObjectOrNull("thumbnail")
+                                ?.extractFirstThumbnailUrl().orEmpty()
+                        }
+                        if (subs.isBlank()) {
+                            subs = owner.extractText("expandedSubtitle")
+                                ?: owner.extractText("collapsedSubtitle")
+                                ?: ""
+                        }
+                    }
+                    for ((_, v) in obj.entrySet()) {
+                        walk(v, depth + 1)
+                    }
+                }
+                el.isJsonArray -> {
+                    for (child in el.asJsonArray) walk(child, depth + 1)
+                }
+            }
+        }
+
+        walk(root, 0)
+        return ChannelOwnerMeta(
+            avatarUrl = normalizeImageUrl(avatar),
+            subscriberCount = subs
+        )
+    }
+
+    fun parseAccountProfileFromInitialData(jsonText: String?): AccountProfileMeta {
+        if (jsonText.isNullOrBlank()) return AccountProfileMeta()
+        val root = runCatching { JsonParser.parseString(jsonText) }.getOrNull() ?: return AccountProfileMeta()
+        var name: String? = null
+        var avatar: String? = null
+
+        fun walk(el: JsonElement?, depth: Int) {
+            if (el == null || depth > 18 || (!name.isNullOrBlank() && !avatar.isNullOrBlank())) return
+            when {
+                el.isJsonObject -> {
+                    val obj = el.asJsonObject
+                    obj.getAsJsonObjectOrNull("activeAccountHeaderRenderer")?.let { header ->
+                        if (name.isNullOrBlank()) {
+                            name = header.extractText("accountName")
+                        }
+                        if (avatar.isNullOrBlank()) {
+                            avatar = header.getAsJsonObjectOrNull("accountPhoto")
+                                ?.extractFirstThumbnailUrl()
+                        }
+                    }
+                    obj.getAsJsonObjectOrNull("topbarMenuButtonRenderer")?.let { btn ->
+                        if (avatar.isNullOrBlank()) {
+                            avatar = btn.getAsJsonObjectOrNull("avatar")
+                                ?.extractFirstThumbnailUrl()
+                        }
+                    }
+                    obj.getAsJsonObjectOrNull("mobileTopbarRenderer")?.let { topbar ->
+                        if (avatar.isNullOrBlank()) {
+                            val candidate = topbar.getAsJsonObjectOrNull("topbarButtons")
+                            if (candidate != null) walk(candidate, depth + 1)
+                        }
+                    }
+                    // Direct fallback object from DOM JS extractor
+                    if (name.isNullOrBlank()) {
+                        obj.getStringOrNull("displayName")?.takeIf { it.isNotBlank() }?.let { name = it }
+                    }
+                    if (avatar.isNullOrBlank()) {
+                        obj.getStringOrNull("avatarUrl")?.takeIf { it.isNotBlank() }?.let { avatar = it }
+                    }
+                    for ((_, v) in obj.entrySet()) {
+                        walk(v, depth + 1)
+                    }
+                }
+                el.isJsonArray -> {
+                    for (child in el.asJsonArray) walk(child, depth + 1)
+                }
+            }
+        }
+
+        walk(root, 0)
+        return AccountProfileMeta(
+            displayName = name?.trim()?.takeIf { it.isNotBlank() },
+            avatarUrl = avatar?.let { normalizeImageUrl(it) }?.takeIf { it.isNotBlank() }
+        )
+    }
+
+    private fun normalizeImageUrl(raw: String): String {
+        val clean = raw.trim()
+        return when {
+            clean.isEmpty() -> ""
+            clean.startsWith("//") -> "https:$clean"
+            else -> clean
+        }
+    }
+
     private fun collectVideos(
         element: JsonElement?,
         defaultCategory: String,

@@ -222,7 +222,22 @@ fun SearchScreen(
                 }
             }
         } else {
+            val resultsListState = androidx.compose.foundation.lazy.rememberLazyListState()
+            val shouldLoadMore = remember {
+                androidx.compose.runtime.derivedStateOf {
+                    val total = resultsListState.layoutInfo.totalItemsCount
+                    val lastVisible = resultsListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                    total > 4 && lastVisible >= total - 4
+                }
+            }
+            LaunchedEffect(shouldLoadMore.value, uiState.results.size) {
+                if (shouldLoadMore.value && uiState.results.isNotEmpty() && !uiState.isSearching && uiState.canLoadMore) {
+                    viewModel.loadMore()
+                }
+            }
+
             LazyColumn(
+                state = resultsListState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = bottomContentPadding + 24.dp)
             ) {
@@ -290,6 +305,22 @@ fun SearchScreen(
                             },
                             modifier = Modifier.animateItem()
                         )
+                    }
+                    if (uiState.isLoadingMore) {
+                        item(key = "search_load_more_spinner") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 18.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                androidx.compose.material3.CircularProgressIndicator(
+                                    color = YtAccentRed,
+                                    strokeWidth = 2.5.dp,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }

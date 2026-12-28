@@ -54,7 +54,7 @@ import com.mytube.copy.ui.theme.YtTextSecondary
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun GoogleLoginScreen(
-    onLoginSuccess: () -> Unit,
+    onLoginSuccess: (accountName: String?, accountAvatarUrl: String?) -> Unit,
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -62,8 +62,44 @@ fun GoogleLoginScreen(
     var currentUrl by remember { mutableStateOf(SessionCookieUtils.GOOGLE_LOGIN_URL) }
     var progress by remember { mutableIntStateOf(0) }
     var didCompleteLogin by remember { mutableStateOf(false) }
+    var isExtractingProfile by remember { mutableStateOf(false) }
+    val gson = remember { com.google.gson.Gson() }
 
-    fun checkAndFinalizeLogin(visitedUrl: String?) {
+    fun finalizeWithProfile(name: String?, avatarUrl: String?) {
+        if (didCompleteLogin) return
+        didCompleteLogin = true
+        runCatching { CookieManager.getInstance().flush() }
+        onLoginSuccess(name?.takeIf { it.isNotBlank() }, avatarUrl?.takeIf { it.isNotBlank() })
+    }
+
+    fun extractProfileAndFinalize(view: WebView?) {
+        if (didCompleteLogin || isExtractingProfile) return
+        isExtractingProfile = true
+        if (view == null) {
+            finalizeWithProfile(null, null)
+            return
+        }
+        // Safety fallback so login never hangs if YouTube DOM changes.
+        view.postDelayed({
+            if (!didCompleteLogin) {
+                finalizeWithProfile(null, null)
+            }
+        }, 2_800L)
+
+        view.evaluateJavascript(EXTRACT_ACCOUNT_PROFILE_JS) { raw ->
+            if (didCompleteLogin) return@evaluateJavascript
+            val decoded = if (raw.isNullOrBlank() || raw == "null") {
+                null
+            } else {
+                runCatching { gson.fromJson(raw, String::class.java) }.getOrDefault(raw)
+            }
+            val parsed = com.mytube.copy.data.scraper.YouTubeJsonParser
+                .parseAccountProfileFromInitialData(decoded)
+            finalizeWithProfile(parsed.displayName, parsed.avatarUrl)
+        }
+    }
+
+    fun checkAndFinalizeLogin(view: WebView?, visitedUrl: String?) {
         if (didCompleteLogin) return
         if (!SessionCookieUtils.isYouTubeHost(visitedUrl)) return
         val cookieManager = CookieManager.getInstance()
@@ -71,9 +107,12 @@ fun GoogleLoginScreen(
             SessionCookieUtils.hasYouTubeSessionCookies(cookieManager.getCookie(origin))
         }
         if (hasValidCookies) {
-            didCompleteLogin = true
             cookieManager.flush()
-            onLoginSuccess()
+            if (visitedUrl?.contains("m.youtube.com") == true || visitedUrl?.contains("youtube.com") == true) {
+                extractProfileAndFinalize(view)
+            } else {
+                view?.loadUrl("https://m.youtube.com/")
+            }
         }
     }
 
@@ -117,7 +156,6 @@ fun GoogleLoginScreen(
                     val target = request?.url?.toString()
                     if (!target.isNullOrBlank()) {
                         currentUrl = target
-                        checkAndFinalizeLogin(target)
                     }
                     return false
                 }
@@ -125,7 +163,7 @@ fun GoogleLoginScreen(
                 override fun onPageFinished(view: WebView?, url: String?) {
                     if (!url.isNullOrBlank()) {
                         currentUrl = url
-                        checkAndFinalizeLogin(url)
+                        checkAndFinalizeLogin(view, url)
                     }
                 }
             }
@@ -189,7 +227,7 @@ fun GoogleLoginScreen(
                 )
             }
             IconButton(onClick = {
-                checkAndFinalizeLogin(currentUrl)
+                checkAndFinalizeLogin(webView, currentUrl)
                 if (!didCompleteLogin) {
                     webView.reload()
                 }
@@ -221,3 +259,41 @@ fun GoogleLoginScreen(
         )
     }
 }
+
+private const val EXTRACT_ACCOUNT_PROFILE_JS = """
+    (function() {
+        try {
+            let displayName = '';
+            let avatarUrl = '';
+            const initialData = window.ytInitialData;
+            const avatarImg = document.querySelector(
+                'ytm-topbar-menu-button-renderer img, button[aria-label*="Account"] img, .mobile-topbar-header-endpoint img, img[src*="yt3.ggpht.com"]'
+            );
+            if (avatarImg) {
+                avatarUrl = avatarImg.getAttribute('src') || '';
+                if (!displayName) {
+                    const alt = avatarImg.getAttribute('alt') || '';
+                    if (alt && alt.toLowerCase().indexOf('avatar') < 0) displayName = alt;
+                }
+            }
+            if (avatarUrl.indexOf('//') === 0) avatarUrl = 'https:' + avatarUrl;
+            const accountBtn = document.querySelector('button[aria-label*="Account"], ytm-topbar-menu-button-renderer button');
+            if (!displayName && accountBtn) {
+                const label = accountBtn.getAttribute('aria-label') || '';
+                if (label && label.toLowerCase().indexOf('account') < 0 && label.toLowerCase().indexOf('menu') < 0) {
+                    displayName = label;
+                }
+            }
+            if (initialData && typeof initialData === 'object') {
+                return JSON.stringify(Object.assign({}, initialData, {
+                    displayName: displayName,
+                    avatarUrl: avatarUrl
+                }));
+            }
+            if (displayName || avatarUrl) {
+                return JSON.stringify({ displayName: displayName, avatarUrl: avatarUrl });
+            }
+        } catch (_) {}
+        return null;
+    })();
+"""

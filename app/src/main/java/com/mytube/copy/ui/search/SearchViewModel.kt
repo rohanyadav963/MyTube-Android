@@ -76,8 +76,33 @@ class SearchViewModel @Inject constructor(
 
     fun markNotInterested(videoId: String) = libraryStore.hideVideo(videoId)
 
+    fun loadMore() {
+        val state = _uiState.value
+        val clean = state.query.trim()
+        if (clean.isEmpty() || !state.hasSubmitted || state.isSearching || state.isLoadingMore || !state.canLoadMore) {
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingMore = true) }
+            try {
+                val existingIds = _uiState.value.results.mapTo(HashSet()) { it.id }
+                val added = repository.loadMoreSearchResults(clean).filterNot { it.id in existingIds }
+                _uiState.update { current ->
+                    if (current.query.trim() != clean) current
+                    else current.copy(
+                        isLoadingMore = false,
+                        canLoadMore = added.isNotEmpty(),
+                        results = current.results + added
+                    )
+                }
+            } catch (_: Throwable) {
+                _uiState.update { it.copy(isLoadingMore = false, canLoadMore = false) }
+            }
+        }
+    }
+
     private suspend fun executeSearch(query: String, recordHistory: Boolean) {
-        _uiState.update { it.copy(isSearching = true, hasSubmitted = true) }
+        _uiState.update { it.copy(isSearching = true, isLoadingMore = false, canLoadMore = true, hasSubmitted = true) }
         val videos = repository.searchVideos(query)
         val channels = repository.getChannels().filter {
             it.name.contains(query, ignoreCase = true) ||
@@ -89,6 +114,7 @@ class SearchViewModel @Inject constructor(
         _uiState.update {
             it.copy(
                 isSearching = false,
+                canLoadMore = videos.isNotEmpty(),
                 results = videos,
                 matchingChannels = channels
             )

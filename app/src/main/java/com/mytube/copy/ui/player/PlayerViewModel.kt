@@ -98,8 +98,8 @@ class PlayerViewModel private constructor(
                     errorMessage = event.errorMessage
                 )
             }
-            if (event.isHttp403) {
-                recoverExpiredStream()
+            if (event.isHttp403 || event.isPlaybackError) {
+                recoverExpiredStream(preferMuxedFallback = !event.isHttp403)
                 return@setListener
             }
             if (event.isPlaying) {
@@ -114,27 +114,56 @@ class PlayerViewModel private constructor(
         }
     }
 
-    private fun recoverExpiredStream() {
+    private fun recoverExpiredStream(preferMuxedFallback: Boolean) {
         val video = _uiState.value.currentVideo ?: return
+        val currentStream = _uiState.value.streamData
+        val resumeMs = _uiState.value.currentPositionMs.takeIf { it > 0L }
+            ?: libraryStore.getLastPlaybackPositionMs(video.id)
+
+        // Instant fallback: if separate merged video+audio failed due to decoder/codec mismatch,
+        // switch straight to the clean muxed MP4 stream (ProgressiveMediaSource) before re-sniffing.
+        val muxedFallback = currentStream?.fallbackMuxedUrl
+        if (preferMuxedFallback &&
+            !muxedFallback.isNullOrBlank() &&
+            !currentStream.audioUrl.isNullOrBlank()
+        ) {
+            recoveryJob?.cancel()
+            val fallbackStream = currentStream.copy(
+                videoUrl = muxedFallback,
+                audioUrl = null,
+                fallbackMuxedUrl = null
+            )
+            _uiState.update {
+                it.copy(
+                    streamData = fallbackStream,
+                    isBuffering = true,
+                    errorMessage = "Retrying stream..."
+                )
+            }
+            playerEngine.load(video, fallbackStream, autoPlay = true)
+            if (!video.isLive && resumeMs > 1_000L) {
+                playerEngine.seekTo(resumeMs)
+            }
+            return
+        }
+
         if (streamRecoveryAttempts >= MAX_STREAM_RECOVERY_ATTEMPTS) {
             _uiState.update {
                 it.copy(
                     isBuffering = false,
-                    errorMessage = "Stream expired. Tap to retry."
+                    errorMessage = "Stream unavailable. Tap to retry."
                 )
             }
             return
         }
         streamRecoveryAttempts++
-        val resumeMs = _uiState.value.currentPositionMs.takeIf { it > 0L }
-            ?: libraryStore.getLastPlaybackPositionMs(video.id)
 
         recoveryJob?.cancel()
         recoveryJob = viewModelScope.launch {
-            _uiState.update { it.copy(isBuffering = true, errorMessage = null) }
+            _uiState.update { it.copy(isBuffering = true, errorMessage = "Retrying stream...") }
             try {
                 val freshStream = repository.getStreamData(video.id)
-                _uiState.update { it.copy(streamData = freshStream) }
+                _uiState.update { it.copy(streamData = freshStream, errorMessage = null) }
                 playerEngine.load(video, freshStream, autoPlay = true)
                 if (!video.isLive && resumeMs > 1_000L) {
                     playerEngine.seekTo(resumeMs)
@@ -189,24 +218,25 @@ class PlayerViewModel private constructor(
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
             try {
-                val streamDeferred = async { repository.getStreamData(video.id) }
-                val relatedDeferred = async { repository.getRelatedVideos(video.id) }
-                val commentsDeferred = async { repository.getComments(video.id) }
-
-                val stream = streamDeferred.await()
-                val related = relatedDeferred.await()
-                val comments = commentsDeferred.await()
+                // Single watch-page load extracts stream URLs + Up Next + comments + channel avatar together.
+                val stream = repository.getStreamData(video.id)
+                val enrichedVideo = video.copy(
+                    channelAvatarUrl = stream.channelAvatarUrl.ifBlank { video.channelAvatarUrl },
+                    subscriberCount = stream.subscriberCount.ifBlank { video.subscriberCount }
+                )
 
                 _uiState.update {
                     it.copy(
+                        currentVideo = enrichedVideo,
                         streamData = stream,
-                        relatedVideos = related,
-                        comments = comments,
-                        availableQualities = stream.qualities
+                        relatedVideos = stream.relatedVideos,
+                        comments = stream.comments,
+                        availableQualities = stream.qualities,
+                        errorMessage = null
                     )
                 }
 
-                playerEngine.load(video, stream, autoPlay = true)
+                playerEngine.load(enrichedVideo, stream, autoPlay = true)
                 playerEngine.setPlaybackSpeed(_uiState.value.playbackSpeed)
                 playerEngine.setCaptionsEnabled(_uiState.value.captionsEnabled)
                 playerEngine.setMaxVideoHeight(qualityToMaxHeight(_uiState.value.selectedQuality))
@@ -216,6 +246,36 @@ class PlayerViewModel private constructor(
                     (video.durationMs <= 0L || resumeMs < (video.durationMs * 0.95f).toLong())
                 ) {
                     playerEngine.seekTo(resumeMs)
+                }
+
+                // Only fetch related/comments separately if the single watch-page load didn't include them.
+                val fallbackRelated: kotlinx.coroutines.Deferred<List<VideoItem>>? =
+                    if (stream.relatedVideos.isEmpty()) {
+                        async<List<VideoItem>> {
+                            runCatching { repository.getRelatedVideos(video.id) }.getOrDefault(emptyList())
+                        }
+                    } else {
+                        null
+                    }
+                val fallbackComments: kotlinx.coroutines.Deferred<List<CommentItem>>? =
+                    if (stream.comments.isEmpty()) {
+                        async<List<CommentItem>> {
+                            runCatching { repository.getComments(video.id) }.getOrDefault(emptyList())
+                        }
+                    } else {
+                        null
+                    }
+
+                val resolvedRelated = fallbackRelated?.await().orEmpty()
+                val resolvedComments = fallbackComments?.await().orEmpty()
+                if (resolvedRelated.isNotEmpty() || resolvedComments.isNotEmpty()) {
+                    _uiState.update { state ->
+                        if (state.currentVideo?.id != video.id) state
+                        else state.copy(
+                            relatedVideos = if (state.relatedVideos.isEmpty()) resolvedRelated else state.relatedVideos,
+                            comments = if (state.comments.isEmpty()) resolvedComments else state.comments
+                        )
+                    }
                 }
             } catch (t: Throwable) {
                 _uiState.update {
@@ -395,16 +455,21 @@ class PlayerViewModel private constructor(
     }
 
     fun postComment(text: String) {
-        val newComment = CommentItem(
-            id = "local_${System.currentTimeMillis()}",
-            authorName = "@local_guest",
-            authorAvatarUrl = "https://picsum.photos/seed/avatar_guest/120/120",
-            text = text,
-            timeAgo = "Just now",
-            likeCount = 0,
-            replyCount = 0
-        )
-        _uiState.update { it.copy(comments = listOf(newComment) + it.comments) }
+        viewModelScope.launch {
+            val prefs = runCatching { preferencesManager?.preferencesFlow?.first() }.getOrNull()
+            val author = prefs?.accountName?.takeIf { prefs.isLoggedIn && it.isNotBlank() } ?: "You"
+            val avatar = prefs?.accountAvatarUrl.orEmpty()
+            val newComment = CommentItem(
+                id = "local_${System.currentTimeMillis()}",
+                authorName = author,
+                authorAvatarUrl = avatar,
+                text = text,
+                timeAgo = "Just now",
+                likeCount = 0,
+                replyCount = 0
+            )
+            _uiState.update { it.copy(comments = listOf(newComment) + it.comments) }
+        }
     }
 
     private fun startProgressTicker() {

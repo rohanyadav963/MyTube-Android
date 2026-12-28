@@ -62,6 +62,8 @@ import com.mytube.copy.ui.util.FormatUtils
 fun HomeScreen(
     bottomContentPadding: Dp,
     isLoggedIn: Boolean,
+    accountName: String? = null,
+    accountAvatarUrl: String? = null,
     onAccountClick: () -> Unit,
     onVideoClick: (VideoItem) -> Unit,
     onSearchClick: () -> Unit,
@@ -78,6 +80,20 @@ fun HomeScreen(
     LaunchedEffect(uiState.selectedCategory) {
         if (!uiState.isLoading) {
             listState.scrollToItem(0)
+        }
+    }
+
+    // Trigger infinite scroll pagination when within 4 items of the bottom.
+    val shouldLoadMore = remember {
+        androidx.compose.runtime.derivedStateOf {
+            val total = listState.layoutInfo.totalItemsCount
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            total > 4 && lastVisible >= total - 4
+        }
+    }
+    LaunchedEffect(shouldLoadMore.value, uiState.videos.size) {
+        if (shouldLoadMore.value && uiState.videos.isNotEmpty() && !uiState.isLoading && uiState.canLoadMore) {
+            viewModel.loadMore()
         }
     }
 
@@ -109,20 +125,32 @@ fun HomeScreen(
                             .clickable(onClick = onAccountClick),
                         contentAlignment = Alignment.Center
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .background(YtAccentRed),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "M",
-                                style = MaterialTheme.typography.labelLarge.copy(
-                                    fontWeight = FontWeight.Bold
-                                ),
-                                color = YtTextPrimary
+                        if (isLoggedIn && !accountAvatarUrl.isNullOrBlank()) {
+                            coil3.compose.AsyncImage(
+                                model = accountAvatarUrl,
+                                contentDescription = accountName ?: "Account",
+                                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(YtSurfaceElevated)
                             )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(YtAccentRed),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = (accountName?.firstOrNull() ?: 'M').uppercase(),
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = YtTextPrimary
+                                )
+                            }
                         }
                         if (isLoggedIn) {
                             Box(
@@ -229,6 +257,22 @@ fun HomeScreen(
                             },
                             modifier = Modifier.animateItem()
                         )
+                    }
+                    if (uiState.isLoadingMore) {
+                        item(key = "home_load_more_spinner") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 18.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                androidx.compose.material3.CircularProgressIndicator(
+                                    color = YtAccentRed,
+                                    strokeWidth = 2.5.dp,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }

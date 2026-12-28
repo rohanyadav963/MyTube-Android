@@ -67,6 +67,7 @@ fun LibraryScreen(
     bottomContentPadding: Dp,
     isLoggedIn: Boolean,
     accountName: String?,
+    accountAvatarUrl: String? = null,
     onAccountClick: () -> Unit,
     onVideoClick: (VideoItem) -> Unit,
     onSearchClick: () -> Unit,
@@ -120,20 +121,32 @@ fun LibraryScreen(
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(64.dp)
-                            .clip(CircleShape)
-                            .background(YtAccentRed),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = (accountName?.firstOrNull() ?: 'M').uppercase(),
-                            style = MaterialTheme.typography.headlineSmall.copy(
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = YtTextPrimary
+                    if (isLoggedIn && !accountAvatarUrl.isNullOrBlank()) {
+                        AsyncImage(
+                            model = accountAvatarUrl,
+                            contentDescription = accountName ?: "Account",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(64.dp)
+                                .clip(CircleShape)
+                                .background(YtSurfaceElevated)
                         )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(64.dp)
+                                .clip(CircleShape)
+                                .background(YtAccentRed),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = (accountName?.firstOrNull() ?: 'M').uppercase(),
+                                style = MaterialTheme.typography.headlineSmall.copy(
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = YtTextPrimary
+                            )
+                        }
                     }
                     Spacer(modifier = Modifier.width(16.dp))
                     Column {

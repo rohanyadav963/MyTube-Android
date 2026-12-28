@@ -603,27 +603,42 @@ fun PlayerOverlay(
                 )
             }
 
-            // Lightweight playback error badge with tap-to-retry
-            if (uiState.errorMessage != null && collapse < 0.2f) {
+            // Lightweight playback error / retrying badge with tap-to-retry
+            val errMsg = uiState.errorMessage
+            if (errMsg != null && collapse < 0.2f) {
+                val isRetrying = errMsg.startsWith("Retrying", ignoreCase = true)
                 Column(
                     modifier = Modifier
                         .align(Alignment.Center)
                         .background(Color.Black.copy(alpha = 0.78f))
-                        .clickable { viewModel.playVideo(video, pushToBackStack = false) }
+                        .clickable {
+                            if (!isRetrying) {
+                                viewModel.playVideo(video, pushToBackStack = false)
+                            }
+                        }
                         .padding(horizontal = 18.dp, vertical = 12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
+                    if (isRetrying) {
+                        androidx.compose.material3.CircularProgressIndicator(
+                            color = YtAccentRed,
+                            strokeWidth = 2.5.dp,
+                            modifier = Modifier.padding(bottom = 8.dp)
+                        )
+                    }
                     Text(
-                        text = "Stream unavailable",
+                        text = if (isRetrying) errMsg else "Stream unavailable",
                         style = MaterialTheme.typography.titleSmall,
                         color = YtTextPrimary
                     )
-                    Text(
-                        text = "Tap to retry playback",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = YtTextPrimary.copy(alpha = 0.75f),
-                        textAlign = TextAlign.Center
-                    )
+                    if (!isRetrying) {
+                        Text(
+                            text = "Tap to retry playback",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = YtTextPrimary.copy(alpha = 0.75f),
+                            textAlign = TextAlign.Center
+                        )
+                    }
                 }
             }
         }

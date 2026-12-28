@@ -47,6 +47,7 @@ class CachingYouTubeRepositoryImpl @Inject constructor(
         val freshIds = freshVideos.map { it.id to it.title }
         if (existingIds != freshIds || existingIds.isEmpty()) {
             cachedVideoDao.replaceCategory(category, entities)
+            cachedVideoDao.pruneToLatest(MAX_CACHED_HOME_VIDEOS)
         }
     }
 
@@ -67,11 +68,41 @@ class CachingYouTubeRepositoryImpl @Inject constructor(
                 )
             }
         )
+        cachedVideoDao.pruneToLatest(MAX_CACHED_HOME_VIDEOS)
         return fresh
+    }
+
+    override suspend fun loadMoreHomeFeed(category: String): List<VideoItem> {
+        val existing = cachedVideoDao.getByCategory(category)
+        val existingIds = existing.mapTo(HashSet()) { it.videoId }
+        val freshPage = remoteRepository.loadMoreHomeFeed(category)
+            .filterNot { it.id in existingIds }
+        if (freshPage.isEmpty()) return emptyList()
+
+        val startPos = cachedVideoDao.getMaxPositionIndex(category) + 1
+        val now = System.currentTimeMillis()
+        val entities = freshPage.mapIndexed { offset, item ->
+            item.toCachedEntity(
+                feedCategory = category,
+                positionIndex = startPos + offset,
+                cachedAtTimestamp = now
+            )
+        }
+        cachedVideoDao.insertAll(entities)
+        cachedVideoDao.pruneToLatest(MAX_CACHED_HOME_VIDEOS)
+        return freshPage
     }
 
     override suspend fun searchVideos(query: String): List<VideoItem> {
         return remoteRepository.searchVideos(query)
+    }
+
+    override suspend fun loadMoreSearchResults(query: String): List<VideoItem> {
+        return remoteRepository.loadMoreSearchResults(query)
+    }
+
+    override suspend fun clearHomeCache() {
+        cachedVideoDao.clearAll()
     }
 
     override suspend fun getRelatedVideos(videoId: String): List<VideoItem> {
@@ -88,5 +119,9 @@ class CachingYouTubeRepositoryImpl @Inject constructor(
 
     override suspend fun getChannels(): List<ChannelItem> {
         return remoteRepository.getChannels()
+    }
+
+    companion object {
+        const val MAX_CACHED_HOME_VIDEOS = 100
     }
 }

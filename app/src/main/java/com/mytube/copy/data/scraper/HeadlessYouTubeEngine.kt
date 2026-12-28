@@ -32,18 +32,25 @@ import javax.inject.Singleton
 
 data class ExtractedPageData(
     val initialDataJson: String? = null,
-    val domFallbackJson: String? = null
+    val domFallbackJson: String? = null,
+    val ownerAvatarUrl: String = "",
+    val ownerSubscriberCount: String = ""
+)
+
+data class SniffedWatchResult(
+    val streamData: StreamData?,
+    val watchPageData: ExtractedPageData = ExtractedPageData()
 )
 
 /**
  * Thread-safe, coroutine-driven headless shielded WebView engine for live YouTube extraction.
  *
- * Key v2.0.2 reliability fixes:
+ * v2.0.3 upgrades:
+ * - Supports `sleepAfter = false` keep-alive for true infinite scroll pagination via [scrollAndExtractMore].
+ * - Single-load [sniffVideoStreamWithMetadata] extracts streams + Up Next + comments + channel avatar
+ *   from the same watch page without reloading WebView three times.
+ * - Exposes [clearDiskCacheSafely] to clear bloated WebView HTTP/GPU disk cache WITHOUT touching cookies.
  * - Never calls global `WebView.pauseTimers()` (which froze timers in GoogleLoginScreen).
- * - Executes 100% of WebView API calls strictly on [Dispatchers.Main].
- * - Decodes hex-escaped single-quoted `var ytInitialData = '\x7b...'` served by `m.youtube.com`.
- * - Polls for SPA hydration (up to timeout) before falling back to live DOM selectors.
- * - Uses `activeSniffDone` fast wake-up + `ytInitialPlayerResponse.streamingData` fallback.
  */
 @Singleton
 class HeadlessYouTubeEngine @Inject constructor(
@@ -56,6 +63,12 @@ class HeadlessYouTubeEngine @Inject constructor(
     private val gson = Gson()
     private var activityRef: WeakReference<Activity>? = null
     private var webView: WebView? = null
+
+    @Volatile
+    private var activeLoadedUrl: String? = null
+
+    @Volatile
+    private var isBusy: Boolean = false
 
     @Volatile
     private var activeSniffer: SniffedStreamAccumulator? = null
@@ -88,13 +101,16 @@ class HeadlessYouTubeEngine @Inject constructor(
 
     suspend fun extractPageData(
         targetUrl: String,
-        timeoutMs: Long = DEFAULT_TIMEOUT_MS
+        timeoutMs: Long = DEFAULT_TIMEOUT_MS,
+        sleepAfter: Boolean = true
     ): ExtractedPageData = mutex.withLock {
+        isBusy = true
         val loaded = CompletableDeferred<Unit>()
         activePageLoaded = loaded
 
         try {
             wakeAndLoad(targetUrl)
+            activeLoadedUrl = targetUrl
             withTimeoutOrNull(timeoutMs) {
                 loaded.await()
             }
@@ -123,20 +139,71 @@ class HeadlessYouTubeEngine @Inject constructor(
                 delay(350)
             }
 
+            val ownerMeta = extractWatchOwnerDomMeta()
+
             ExtractedPageData(
                 initialDataJson = bestInitialData,
-                domFallbackJson = bestDomJson
+                domFallbackJson = bestDomJson,
+                ownerAvatarUrl = ownerMeta.avatarUrl,
+                ownerSubscriberCount = ownerMeta.subscriberCount
             )
         } finally {
             activePageLoaded = null
-            sleepWebView()
+            if (sleepAfter) {
+                sleepWebView()
+            }
+            isBusy = false
+        }
+    }
+
+    /**
+     * Scrolls the currently loaded feed/search page inside the hidden WebView to trigger
+     * YouTube's infinite-scroll XHR and returns the newly hydrated DOM cards.
+     */
+    suspend fun scrollAndExtractMore(
+        expectedUrlPrefix: String? = null,
+        waitMs: Long = 2_000L
+    ): ExtractedPageData = mutex.withLock {
+        val currentUrl = activeLoadedUrl
+        if (currentUrl.isNullOrBlank() || currentUrl == "about:blank") {
+            return@withLock ExtractedPageData()
+        }
+        if (expectedUrlPrefix != null && !currentUrl.startsWith(expectedUrlPrefix)) {
+            return@withLock ExtractedPageData()
+        }
+
+        isBusy = true
+        try {
+            withContext(Dispatchers.Main) {
+                webView?.onResume()
+                webView?.evaluateJavascript(SCROLL_TO_BOTTOM_JS, null)
+            }
+            delay(waitMs.coerceIn(1_500L, 2_800L))
+            val domJson = evaluateJsString(EXTRACT_DOM_VIDEOS_JS)
+                ?.takeUnless { it == "null" || it.isBlank() || it == "[]" }
+            ExtractedPageData(
+                initialDataJson = null,
+                domFallbackJson = domJson
+            )
+        } finally {
+            isBusy = false
         }
     }
 
     suspend fun sniffVideoStream(
         videoId: String,
         timeoutMs: Long = STREAM_TIMEOUT_MS
-    ): StreamData? = mutex.withLock {
+    ): StreamData? = sniffVideoStreamWithMetadata(videoId, timeoutMs).streamData
+
+    /**
+     * Loads `m.youtube.com/watch?v={videoId}` once, captures playable H.264/AAC or muxed MP4
+     * streams AND extracts Up Next related videos, comments, and channel avatar before sleeping.
+     */
+    suspend fun sniffVideoStreamWithMetadata(
+        videoId: String,
+        timeoutMs: Long = STREAM_TIMEOUT_MS
+    ): SniffedWatchResult = mutex.withLock {
+        isBusy = true
         val accumulator = SniffedStreamAccumulator(videoId)
         val completed = CompletableDeferred<StreamData?>()
         activeSniffer = accumulator
@@ -145,6 +212,7 @@ class HeadlessYouTubeEngine @Inject constructor(
         val watchUrl = "https://m.youtube.com/watch?v=$videoId"
         try {
             wakeAndLoad(watchUrl)
+            activeLoadedUrl = watchUrl
 
             val stream = withTimeoutOrNull(timeoutMs) {
                 var elapsed = 0L
@@ -156,7 +224,6 @@ class HeadlessYouTubeEngine @Inject constructor(
                     if (completed.isCompleted) {
                         return@withTimeoutOrNull completed.await()
                     }
-                    // After 3.5s, inspect ytInitialPlayerResponse.streamingData as fast fallback.
                     if (elapsed == 1_200L || elapsed == 2_800L) {
                         withContext(Dispatchers.Main) {
                             webView?.evaluateJavascript(AUTO_TRIGGER_PLAY_JS, null)
@@ -178,12 +245,52 @@ class HeadlessYouTubeEngine @Inject constructor(
                 accumulator.buildStreamData()
             }
 
-            stream
+            // Extract Up Next related cards, ytInitialData, and channel avatar from the SAME watch load.
+            val initialDataJson = evaluateJsString(EXTRACT_INITIAL_DATA_JS)
+                ?.takeUnless { it == "null" || it.isBlank() }
+            val domJson = evaluateJsString(EXTRACT_DOM_VIDEOS_JS)
+                ?.takeUnless { it == "null" || it.isBlank() || it == "[]" }
+            val ownerMeta = extractWatchOwnerDomMeta()
+
+            SniffedWatchResult(
+                streamData = stream,
+                watchPageData = ExtractedPageData(
+                    initialDataJson = initialDataJson,
+                    domFallbackJson = domJson,
+                    ownerAvatarUrl = ownerMeta.avatarUrl,
+                    ownerSubscriberCount = ownerMeta.subscriberCount
+                )
+            )
         } finally {
             activeSniffer = null
             activeSniffDone = null
             sleepWebView()
+            isBusy = false
         }
+    }
+
+    /**
+     * Clears bloated WebView HTTP/GPU disk caches WITHOUT touching CookieManager
+     * so authenticated Google/YouTube sessions stay intact.
+     */
+    suspend fun clearDiskCacheSafely(onlyIfIdle: Boolean = true): Boolean {
+        if (onlyIfIdle && isBusy) return false
+        return withContext(Dispatchers.Main) {
+            val wv = webView ?: return@withContext false
+            runCatching {
+                wv.clearCache(true)
+                true
+            }.getOrDefault(false)
+        }
+    }
+
+    private suspend fun extractWatchOwnerDomMeta(): YouTubeJsonParser.ChannelOwnerMeta {
+        val raw = evaluateJsString(EXTRACT_WATCH_OWNER_JS) ?: return YouTubeJsonParser.ChannelOwnerMeta()
+        val obj = runCatching { JsonParser.parseString(raw).asJsonObject }.getOrNull()
+            ?: return YouTubeJsonParser.ChannelOwnerMeta()
+        val avatar = obj.get("avatarUrl")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+        val subs = obj.get("subscriberCount")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+        return YouTubeJsonParser.ChannelOwnerMeta(avatarUrl = avatar, subscriberCount = subs)
     }
 
     private suspend fun tryExtractFromPlayerResponse(accumulator: SniffedStreamAccumulator) {
@@ -222,6 +329,7 @@ class HeadlessYouTubeEngine @Inject constructor(
 
     private suspend fun sleepWebView() = withContext(Dispatchers.Main) {
         val wv = webView ?: return@withContext
+        activeLoadedUrl = null
         runCatching {
             wv.stopLoading()
             wv.loadUrl("about:blank")
@@ -381,13 +489,15 @@ class HeadlessYouTubeEngine @Inject constructor(
 
         /**
          * Verified live 2026 `m.youtube.com` DOM card fallback extractor.
+         * Supports both initial feed cards and infinite-scroll `ytm-rich-item-renderer` elements.
          */
         private const val EXTRACT_DOM_VIDEOS_JS = """
             (function() {
                 try {
                     const cards = document.querySelectorAll(
-                        'ytm-video-with-context-renderer, ytm-compact-video-renderer, ytd-video-renderer'
+                        'ytm-rich-item-renderer, ytm-video-with-context-renderer, ytm-compact-video-renderer, ytd-video-renderer'
                     );
+                    const seen = {};
                     const out = [];
                     for (const card of cards) {
                         const link = card.querySelector('a[href*="/watch?v="]');
@@ -396,16 +506,21 @@ class HeadlessYouTubeEngine @Inject constructor(
                         const match = href.match(/[?&]v=([a-zA-Z0-9_-]{8,16})/);
                         if (!match) continue;
                         const id = match[1];
+                        if (seen[id]) continue;
                         const titleEl = card.querySelector('h3, h4, #video-title, .media-item-headline');
                         const timeEl = card.querySelector(
                             'ytm-thumbnail-overlay-time-status-renderer, ytm-time-status-renderer, .badge-shape-wiz__text, .ytm-badge-shape-wiz__text'
                         );
                         const bylineEl = card.querySelector('ytm-badge-and-byline-renderer, .subhead, .YtmBadgeAndBylineRendererItemByline');
+                        const avatarImg = card.querySelector('ytm-channel-thumbnail-with-link-renderer img, .channel-thumbnail-icon img, .media-channel img, img.ytProfileIconImage, img.ytSpecAvatarShapeImage, img[src*="yt3.ggpht.com"]');
                         const title = titleEl ? (titleEl.textContent || '').trim() : '';
                         if (!title) continue;
+                        seen[id] = true;
                         const rawByline = bylineEl ? (bylineEl.textContent || '').trim() : '';
                         const bylineParts = rawByline.split('\u2022').map(function(p) { return p.trim(); }).filter(Boolean);
                         const durationRaw = timeEl ? (timeEl.textContent || '').trim() : '';
+                        let avatarUrl = avatarImg ? (avatarImg.getAttribute('src') || '') : '';
+                        if (avatarUrl.indexOf('//') === 0) avatarUrl = 'https:' + avatarUrl;
                         out.push({
                             id: id,
                             title: title,
@@ -413,11 +528,46 @@ class HeadlessYouTubeEngine @Inject constructor(
                             duration: durationRaw,
                             channelName: bylineParts[0] || 'YouTube Creator',
                             viewsText: bylineParts[1] || '',
-                            uploadedAt: bylineParts[2] || ''
+                            uploadedAt: bylineParts[2] || '',
+                            channelAvatarUrl: avatarUrl
                         });
-                        if (out.length >= 25) break;
+                        if (out.length >= 100) break;
                     }
                     return JSON.stringify(out);
+                } catch (_) {
+                    return null;
+                }
+            })();
+        """
+
+        private const val SCROLL_TO_BOTTOM_JS = """
+            (function() {
+                try {
+                    window.scrollTo(0, document.documentElement.scrollHeight);
+                    if (document.body) {
+                        window.scrollTo(0, document.body.scrollHeight);
+                    }
+                    return document.documentElement.scrollHeight || 0;
+                } catch (_) {
+                    return 0;
+                }
+            })();
+        """
+
+        private const val EXTRACT_WATCH_OWNER_JS = """
+            (function() {
+                try {
+                    const img = document.querySelector(
+                        'ytm-slim-owner-renderer img, ytm-video-owner-renderer img, ytd-video-owner-renderer img, img.ytSpecAvatarShapeImage, .slim-owner-icon-and-title img, .slim-video-metadata-header img, img[src*="yt3.ggpht.com"]'
+                    );
+                    const subEl = document.querySelector(
+                        'ytm-slim-owner-renderer .subhead, ytm-slim-owner-renderer .slim-owner-channel-subtitle, .slim-owner-bylines, #owner-sub-count'
+                    );
+                    let avatarUrl = img ? (img.getAttribute('src') || img.getAttribute('data-thumb') || '') : '';
+                    if (avatarUrl.indexOf('//') === 0) avatarUrl = 'https:' + avatarUrl;
+                    const subscriberCount = subEl ? (subEl.textContent || '').trim() : '';
+                    if (!avatarUrl && !subscriberCount) return null;
+                    return JSON.stringify({ avatarUrl: avatarUrl, subscriberCount: subscriberCount });
                 } catch (_) {
                     return null;
                 }

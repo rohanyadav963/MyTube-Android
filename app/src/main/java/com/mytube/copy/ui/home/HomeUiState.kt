@@ -9,5 +9,7 @@ data class HomeUiState(
     val videos: List<VideoItem> = emptyList(),
     val isLoading: Boolean = true,
     val isRefreshing: Boolean = false,
+    val isLoadingMore: Boolean = false,
+    val canLoadMore: Boolean = true,
     val errorMessage: String? = null
 )

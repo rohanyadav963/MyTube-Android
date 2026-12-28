@@ -12,9 +12,8 @@ import androidx.media3.ui.PlayerView
 import com.mytube.copy.R
 
 /**
- * Single reusable Media3 PlayerView backed by TextureView so Compose can smoothly morph,
- * clip, and drag the live video frame between Expanded, Fullscreen, Mini-Player, and PiP
- * without recreating the decoder surface.
+ * Single reusable Media3 PlayerView backed by SurfaceView for reliable hardware-decoded
+ * video frame rendering without black screens or texture stalls, with custom Compose controls.
  */
 @Composable
 fun VideoSurface(
