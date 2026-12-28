@@ -32,6 +32,13 @@ A high-performance personal Android video streaming app built with **Kotlin**, *
 - **Jetpack DataStore (`UserPreferencesManager`)**: Persists `isLoggedIn`, account display metadata, `defaultPlaybackQuality`, `autoplayEnabled`, and `defaultPlaybackSpeed`
 - **Google Account Login (`AccountBottomSheet` & `GoogleLoginScreen`)**: Interactive `WebView` with Mobile Chrome `User-Agent`, JS/DOM Storage, automatic YouTube session cookie detection (`SID`, `HSID`, `SSID`, `SAPISID`), `CookieManager.flush()`, refresh check, and clean sign-out
 
+## Phase 3 Highlights (Brave-Style Ad-Blocking & Shields)
+- **Modular Engine (`AdBlockEngine` / `BraveStyleAdBlockEngine`)**: High-speed, lock-free domain suffix `HashSet` lookup (`||doubleclick.net^`), URL path/query matching (`/pagead/`, `/api/stats/ads`, `ad_type=`, `oad=`, `ctier=`, `&adformat=`, `ptracking`), and `@@` whitelist overrides protecting legitimate `googlevideo.com` streams
+- **YouTube Anti-Ad Scriptlet (`YouTubeScriptletProvider`)**: Dynamic JS injector pruning `adPlacements`, `playerAds`, `adSlots`, and `instreamVideoAdRenderer` from `/youtubei/v1/player` (`fetch`/`XHR`) and `ytInitialPlayerResponse`, plus cosmetic CSS & residual ad skip observer
+- **Reusable `ShieldedWebViewClient`**: Intercepts requests returning empty responses, injects YouTube scriptlets, and persists blocked counts to DataStore
+- **Auto-Updating Filter Lists (`FilterRepository` + `FilterListUpdateWorker`)**: Offline baseline (`assets/default_filters.txt`), validated OkHttp syncs (EasyList, uBlock Origin, Peter Lowe's list, plus custom remote URL), atomic replacement, and 12-hour `WorkManager` periodic updates
+- **MyTube Shields UI**: Toggle switch, live blocked counter, active rule count, last-updated timestamp, and **Update Filters Now** button inside `AccountBottomSheet`
+
 ## Build & Test
 ```bash
 ./gradlew assembleDebug
