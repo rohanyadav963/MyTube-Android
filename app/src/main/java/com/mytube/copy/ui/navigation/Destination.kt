@@ -43,4 +43,5 @@ sealed class TopLevelDestination(
 
 object AppRoutes {
     const val SEARCH = "search"
+    const val GOOGLE_LOGIN = "google_login"
 }

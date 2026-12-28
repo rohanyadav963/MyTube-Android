@@ -62,6 +62,8 @@ import com.mytube.copy.ui.util.FormatUtils
 @Composable
 fun HomeScreen(
     bottomContentPadding: Dp,
+    isLoggedIn: Boolean,
+    onAccountClick: () -> Unit,
     onVideoClick: (VideoItem) -> Unit,
     onSearchClick: () -> Unit,
     onShowMessage: (String) -> Unit,
@@ -73,16 +75,11 @@ fun HomeScreen(
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
     val pullState = rememberPullToRefreshState()
     val listState = rememberLazyListState()
-    var showAccountDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(uiState.selectedCategory) {
         if (!uiState.isLoading) {
             listState.scrollToItem(0)
         }
-    }
-
-    if (showAccountDialog) {
-        AccountDialog(onDismiss = { showAccountDialog = false })
     }
 
     Scaffold(
@@ -109,19 +106,37 @@ fun HomeScreen(
                     Box(
                         modifier = Modifier
                             .padding(end = 12.dp, start = 4.dp)
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .background(YtAccentRed)
-                            .clickable { showAccountDialog = true },
+                            .size(32.dp)
+                            .clickable(onClick = onAccountClick),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = "M",
-                            style = MaterialTheme.typography.labelLarge.copy(
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = YtTextPrimary
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(YtAccentRed),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "M",
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = YtTextPrimary
+                            )
+                        }
+                        if (isLoggedIn) {
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .align(Alignment.BottomEnd)
+                                    .clip(CircleShape)
+                                    .background(YtBackground)
+                                    .padding(1.5.dp)
+                                    .clip(CircleShape)
+                                    .background(androidx.compose.ui.graphics.Color(0xFF2ECC71))
+                            )
+                        }
                     }
                 }
             )

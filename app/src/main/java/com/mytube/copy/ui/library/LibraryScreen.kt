@@ -66,16 +66,14 @@ import com.mytube.copy.ui.theme.YtTextSecondary
 @Composable
 fun LibraryScreen(
     bottomContentPadding: Dp,
+    isLoggedIn: Boolean,
+    accountName: String?,
+    onAccountClick: () -> Unit,
     onVideoClick: (VideoItem) -> Unit,
     onSearchClick: () -> Unit,
     viewModel: LibraryViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    var showAccountDialog by remember { mutableStateOf(false) }
-
-    if (showAccountDialog) {
-        AccountDialog(onDismiss = { showAccountDialog = false })
-    }
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -98,7 +96,7 @@ fun LibraryScreen(
                             tint = YtTextPrimary
                         )
                     }
-                    IconButton(onClick = { showAccountDialog = true }) {
+                    IconButton(onClick = onAccountClick) {
                         Icon(
                             imageVector = Icons.Outlined.Settings,
                             contentDescription = "Settings",
@@ -119,7 +117,7 @@ fun LibraryScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { showAccountDialog = true }
+                        .clickable(onClick = onAccountClick)
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -131,7 +129,7 @@ fun LibraryScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "M",
+                            text = (accountName?.firstOrNull() ?: 'M').uppercase(),
                             style = MaterialTheme.typography.headlineSmall.copy(
                                 fontWeight = FontWeight.Bold
                             ),
@@ -141,15 +139,23 @@ fun LibraryScreen(
                     Spacer(modifier = Modifier.width(16.dp))
                     Column {
                         Text(
-                            text = "MyTube Local Profile",
+                            text = if (isLoggedIn) (accountName ?: "MyTube Member") else "Sign in to MyTube",
                             style = MaterialTheme.typography.titleLarge,
                             color = YtTextPrimary
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "@local_guest • ${uiState.subscribedCount} subscriptions",
+                            text = if (isLoggedIn) {
+                                "Session Active • ${uiState.subscribedCount} subscriptions"
+                            } else {
+                                "Tap to connect Google • ${uiState.subscribedCount} subscriptions"
+                            },
                             style = MaterialTheme.typography.bodySmall,
-                            color = YtTextSecondary
+                            color = if (isLoggedIn) {
+                                androidx.compose.ui.graphics.Color(0xFF2ECC71)
+                            } else {
+                                YtTextSecondary
+                            }
                         )
                     }
                 }
