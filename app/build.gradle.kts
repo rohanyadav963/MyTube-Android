@@ -102,6 +102,7 @@ dependencies {
     implementation(libs.androidx.hilt.work)
     ksp(libs.androidx.hilt.compiler)
     implementation(libs.okhttp)
+    implementation(libs.gson)
 
     implementation(libs.kotlinx.coroutines.android)
 

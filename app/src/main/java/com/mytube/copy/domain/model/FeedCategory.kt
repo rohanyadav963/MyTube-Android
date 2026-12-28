@@ -8,6 +8,7 @@ object FeedCategory {
     const val LIVE = "Live"
     const val PODCASTS = "Podcasts"
     const val RECENTLY_UPLOADED = "Recently Uploaded"
+    const val SUBSCRIPTIONS = "Subscriptions"
 
     val homeCategories = listOf(
         ALL,

@@ -4,6 +4,7 @@ data class StreamData(
     val videoId: String,
     val videoUrl: String,
     val audioUrl: String? = null,
-    val qualities: List<String> = listOf("1080p", "720p", "480p"),
-    val captionsAvailable: Boolean = false
+    val qualities: List<String> = listOf("Auto", "1080p", "720p", "480p"),
+    val captionsAvailable: Boolean = false,
+    val requestHeaders: Map<String, String> = emptyMap()
 )

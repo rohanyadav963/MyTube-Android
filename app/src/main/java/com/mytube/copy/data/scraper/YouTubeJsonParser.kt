@@ -1,0 +1,333 @@
+package com.mytube.copy.data.scraper
+
+import com.google.gson.JsonElement
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import com.mytube.copy.domain.model.CommentItem
+import com.mytube.copy.domain.model.FeedCategory
+import com.mytube.copy.domain.model.VideoItem
+
+/**
+ * Tolerant, JVM-testable parser extracting [VideoItem] and [CommentItem] objects from
+ * real YouTube `ytInitialData`, `/youtubei/v1/browse`, `/youtubei/v1/search`, and
+ * DOM-fallback JSON payloads without crashing on schema drift.
+ */
+object YouTubeJsonParser {
+
+    fun parseVideosFromInitialData(
+        jsonText: String?,
+        defaultCategory: String = FeedCategory.ALL
+    ): List<VideoItem> {
+        if (jsonText.isNullOrBlank()) return emptyList()
+        val root = runCatching { JsonParser.parseString(jsonText) }.getOrNull() ?: return emptyList()
+        val videos = LinkedHashMap<String, VideoItem>()
+        collectVideos(root, defaultCategory, videos, depth = 0)
+        return videos.values.toList()
+    }
+
+    fun parseCommentsFromInitialData(jsonText: String?): List<CommentItem> {
+        if (jsonText.isNullOrBlank()) return emptyList()
+        val root = runCatching { JsonParser.parseString(jsonText) }.getOrNull() ?: return emptyList()
+        val comments = LinkedHashMap<String, CommentItem>()
+        collectComments(root, comments, depth = 0)
+        return comments.values.toList()
+    }
+
+    fun parseDurationToMs(duration: String): Long {
+        val clean = duration.trim()
+        if (clean.isEmpty() || clean.equals("LIVE", ignoreCase = true) || clean.equals("SHORTS", ignoreCase = true)) {
+            return 0L
+        }
+        val parts = clean.split(":").mapNotNull { it.trim().toLongOrNull() }
+        return when (parts.size) {
+            2 -> (parts[0] * 60L + parts[1]) * 1_000L
+            3 -> (parts[0] * 3_600L + parts[1] * 60L + parts[2]) * 1_000L
+            else -> 0L
+        }
+    }
+
+    private fun collectVideos(
+        element: JsonElement?,
+        defaultCategory: String,
+        out: MutableMap<String, VideoItem>,
+        depth: Int
+    ) {
+        if (element == null || depth > 28) return
+        when {
+            element.isJsonObject -> {
+                val obj = element.asJsonObject
+
+                obj.getAsJsonObjectOrNull("videoRenderer")?.let { renderer ->
+                    parseStandardVideoRenderer(renderer, defaultCategory, isShort = false)?.let { item ->
+                        out.putIfAbsent(item.id, item)
+                    }
+                }
+                obj.getAsJsonObjectOrNull("videoWithContextRenderer")?.let { renderer ->
+                    parseStandardVideoRenderer(renderer, defaultCategory, isShort = false)?.let { item ->
+                        out.putIfAbsent(item.id, item)
+                    }
+                }
+                obj.getAsJsonObjectOrNull("compactVideoRenderer")?.let { renderer ->
+                    parseStandardVideoRenderer(renderer, defaultCategory, isShort = false)?.let { item ->
+                        out.putIfAbsent(item.id, item)
+                    }
+                }
+                obj.getAsJsonObjectOrNull("reelItemRenderer")?.let { renderer ->
+                    parseStandardVideoRenderer(renderer, defaultCategory, isShort = true)?.let { item ->
+                        out.putIfAbsent(item.id, item)
+                    }
+                }
+
+                // Fallback for simplified DOM-extracted video objects
+                if (obj.has("id") && obj.has("title") && obj.get("id").isJsonPrimitive &&
+                    obj.get("title").isJsonPrimitive && !obj.has("videoRenderer")
+                ) {
+                    val id = obj.getStringOrNull("id").orEmpty()
+                    val title = obj.getStringOrNull("title").orEmpty()
+                    if (id.length in 8..16 && title.isNotBlank()) {
+                        val duration = obj.getStringOrNull("duration").orEmpty()
+                        val isLive = duration.equals("LIVE", ignoreCase = true)
+                        out.putIfAbsent(
+                            id,
+                            VideoItem(
+                                id = id,
+                                title = title,
+                                thumbnailUrl = obj.getStringOrNull("thumbnailUrl")
+                                    ?: "https://i.ytimg.com/vi/$id/hq720.jpg",
+                                duration = if (isLive) "LIVE" else duration,
+                                viewsText = obj.getStringOrNull("viewsText").orEmpty().ifBlank { "YouTube" },
+                                uploadedAt = obj.getStringOrNull("uploadedAt").orEmpty(),
+                                channelId = obj.getStringOrNull("channelId") ?: "ch_$id",
+                                channelName = obj.getStringOrNull("channelName").orEmpty().ifBlank { "YouTube Creator" },
+                                channelAvatarUrl = obj.getStringOrNull("channelAvatarUrl").orEmpty(),
+                                subscriberCount = "",
+                                isLive = isLive,
+                                isShort = obj.getBooleanOrFalse("isShort"),
+                                description = "",
+                                likeCount = 0L,
+                                category = defaultCategory,
+                                durationMs = parseDurationToMs(duration)
+                            )
+                        )
+                    }
+                }
+
+                for ((_, value) in obj.entrySet()) {
+                    collectVideos(value, defaultCategory, out, depth + 1)
+                }
+            }
+            element.isJsonArray -> {
+                for (child in element.asJsonArray) {
+                    collectVideos(child, defaultCategory, out, depth + 1)
+                }
+            }
+        }
+    }
+
+    private fun parseStandardVideoRenderer(
+        obj: JsonObject,
+        defaultCategory: String,
+        isShort: Boolean
+    ): VideoItem? {
+        val videoId = obj.getStringOrNull("videoId")?.trim().orEmpty()
+        if (videoId.length < 8) return null
+
+        val title = obj.extractText("headline")
+            ?: obj.extractText("title")
+            ?: return null
+        if (title.isBlank()) return null
+
+        val lengthText = obj.extractText("lengthText")
+            ?: obj.extractOverlayDuration()
+            ?: ""
+
+        val isLive = lengthText.equals("LIVE", ignoreCase = true) ||
+            obj.hasLiveBadge()
+
+        val channelName = obj.extractText("longBylineText")
+            ?: obj.extractText("shortBylineText")
+            ?: obj.extractText("ownerText")
+            ?: "YouTube Creator"
+
+        val channelId = obj.extractBrowseId("longBylineText")
+            ?: obj.extractBrowseId("shortBylineText")
+            ?: obj.extractBrowseId("ownerText")
+            ?: "ch_${channelName.lowercase().replace(" ", "_")}"
+
+        val viewsText = obj.extractText("viewCountText")
+            ?: obj.extractText("shortViewCountText")
+            ?: if (isLive) "Live now" else ""
+
+        val uploadedAt = obj.extractText("publishedTimeText").orEmpty()
+
+        val avatarUrl = obj.getAsJsonObjectOrNull("channelThumbnail")
+            ?.extractFirstThumbnailUrl()
+            ?: obj.getAsJsonObjectOrNull("channelThumbnailSupportedRenderers")
+                ?.getAsJsonObjectOrNull("channelThumbnailWithLinkRenderer")
+                ?.getAsJsonObjectOrNull("thumbnail")
+                ?.extractFirstThumbnailUrl()
+            ?: ""
+
+        val highResThumb = "https://i.ytimg.com/vi/$videoId/hq720.jpg"
+        val extractedThumb = obj.getAsJsonObjectOrNull("thumbnail")?.extractFirstThumbnailUrl()
+        val finalThumb = if (!extractedThumb.isNullOrBlank() && extractedThumb.contains("hq720")) {
+            extractedThumb
+        } else {
+            highResThumb
+        }
+
+        return VideoItem(
+            id = videoId,
+            title = title,
+            thumbnailUrl = finalThumb,
+            duration = if (isLive) "LIVE" else lengthText,
+            viewsText = viewsText,
+            uploadedAt = uploadedAt,
+            channelId = channelId,
+            channelName = channelName,
+            channelAvatarUrl = avatarUrl,
+            subscriberCount = "",
+            isLive = isLive,
+            isShort = isShort,
+            description = obj.extractText("descriptionSnippet").orEmpty(),
+            likeCount = 0L,
+            category = defaultCategory,
+            publishedTimestamp = System.currentTimeMillis(),
+            durationMs = if (isLive) 0L else parseDurationToMs(lengthText)
+        )
+    }
+
+    private fun collectComments(
+        element: JsonElement?,
+        out: MutableMap<String, CommentItem>,
+        depth: Int
+    ) {
+        if (element == null || depth > 24) return
+        when {
+            element.isJsonObject -> {
+                val obj = element.asJsonObject
+                obj.getAsJsonObjectOrNull("commentRenderer")?.let { c ->
+                    val id = c.getStringOrNull("commentId") ?: return@let
+                    val text = c.extractText("contentText") ?: return@let
+                    val author = c.extractText("authorText") ?: "@viewer"
+                    val timeAgo = c.extractText("publishedTimeText").orEmpty()
+                    val avatar = c.getAsJsonObjectOrNull("authorThumbnail")
+                        ?.extractFirstThumbnailUrl().orEmpty()
+                    val likes = c.extractText("voteCount")?.filter { it.isDigit() }?.toIntOrNull() ?: 0
+                    val replies = c.getStringOrNull("replyCount")?.toIntOrNull() ?: 0
+                    out.putIfAbsent(
+                        id,
+                        CommentItem(
+                            id = id,
+                            authorName = author,
+                            authorAvatarUrl = avatar,
+                            text = text,
+                            timeAgo = timeAgo,
+                            likeCount = likes,
+                            replyCount = replies
+                        )
+                    )
+                }
+                for ((_, value) in obj.entrySet()) {
+                    collectComments(value, out, depth + 1)
+                }
+            }
+            element.isJsonArray -> {
+                for (child in element.asJsonArray) {
+                    collectComments(child, out, depth + 1)
+                }
+            }
+        }
+    }
+
+    private fun JsonObject.getAsJsonObjectOrNull(key: String): JsonObject? {
+        val el = get(key) ?: return null
+        return if (el.isJsonObject) el.asJsonObject else null
+    }
+
+    private fun JsonObject.getStringOrNull(key: String): String? {
+        val el = get(key) ?: return null
+        return if (el.isJsonPrimitive) el.asString else null
+    }
+
+    private fun JsonObject.getBooleanOrFalse(key: String): Boolean {
+        val el = get(key) ?: return false
+        return if (el.isJsonPrimitive && el.asJsonPrimitive.isBoolean) el.asBoolean else false
+    }
+
+    private fun JsonObject.extractText(key: String): String? {
+        val el = get(key) ?: return null
+        if (el.isJsonPrimitive) return el.asString
+        if (!el.isJsonObject) return null
+        val obj = el.asJsonObject
+        obj.getStringOrNull("simpleText")?.let { return it }
+        val runs = obj.get("runs")
+        if (runs != null && runs.isJsonArray) {
+            val joined = buildString {
+                for (run in runs.asJsonArray) {
+                    if (run.isJsonObject) {
+                        run.asJsonObject.getStringOrNull("text")?.let { append(it) }
+                    }
+                }
+            }.trim()
+            if (joined.isNotEmpty()) return joined
+        }
+        return null
+    }
+
+    private fun JsonObject.extractBrowseId(key: String): String? {
+        val runs = getAsJsonObjectOrNull(key)?.get("runs") ?: return null
+        if (!runs.isJsonArray || runs.asJsonArray.size() == 0) return null
+        val first = runs.asJsonArray.get(0)
+        if (!first.isJsonObject) return null
+        return first.asJsonObject
+            .getAsJsonObjectOrNull("navigationEndpoint")
+            ?.getAsJsonObjectOrNull("browseEndpoint")
+            ?.getStringOrNull("browseId")
+    }
+
+    private fun JsonObject.extractFirstThumbnailUrl(): String? {
+        val thumbnails = get("thumbnails") ?: return null
+        if (!thumbnails.isJsonArray || thumbnails.asJsonArray.size() == 0) return null
+        val last = thumbnails.asJsonArray.get(thumbnails.asJsonArray.size() - 1)
+        if (!last.isJsonObject) return null
+        return last.asJsonObject.getStringOrNull("url")
+    }
+
+    private fun JsonObject.extractOverlayDuration(): String? {
+        val overlays = get("thumbnailOverlays") ?: return null
+        if (!overlays.isJsonArray) return null
+        for (item in overlays.asJsonArray) {
+            if (!item.isJsonObject) continue
+            val timeStatus = item.asJsonObject
+                .getAsJsonObjectOrNull("thumbnailOverlayTimeStatusRenderer") ?: continue
+            val text = timeStatus.extractText("text")
+            if (!text.isNullOrBlank()) return text
+        }
+        return null
+    }
+
+    private fun JsonObject.hasLiveBadge(): Boolean {
+        val badges = get("badges")
+        if (badges != null && badges.isJsonArray) {
+            for (b in badges.asJsonArray) {
+                if (!b.isJsonObject) continue
+                val style = b.asJsonObject
+                    .getAsJsonObjectOrNull("metadataBadgeRenderer")
+                    ?.getStringOrNull("style")
+                if (style != null && style.contains("LIVE", ignoreCase = true)) return true
+            }
+        }
+        val overlays = get("thumbnailOverlays")
+        if (overlays != null && overlays.isJsonArray) {
+            for (item in overlays.asJsonArray) {
+                if (!item.isJsonObject) continue
+                val style = item.asJsonObject
+                    .getAsJsonObjectOrNull("thumbnailOverlayTimeStatusRenderer")
+                    ?.getStringOrNull("style")
+                if (style != null && style.equals("LIVE", ignoreCase = true)) return true
+            }
+        }
+        return false
+    }
+}

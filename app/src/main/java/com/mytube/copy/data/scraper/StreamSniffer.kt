@@ -1,0 +1,206 @@
+package com.mytube.copy.data.scraper
+
+import com.mytube.copy.domain.model.StreamData
+import java.net.URI
+import java.net.URLDecoder
+import java.util.Locale
+
+enum class StreamKind {
+    MUXED,
+    VIDEO_ONLY,
+    AUDIO_ONLY,
+    UNKNOWN
+}
+
+/**
+ * Pure JVM-testable helper that classifies outgoing `googlevideo.com` playback URLs,
+ * strips byte-range query parameters so Media3 ExoPlayer manages buffering natively,
+ * ranks adaptive HD streams, and merges captured headers into [StreamData].
+ */
+object StreamSniffer {
+
+    private val MUXED_ITAGS = setOf("18", "22", "37", "38")
+    private val STRIPPED_PARAMS = setOf("range", "rn", "rbuf")
+
+    private val QUALITY_SCORES = mapOf(
+        // AV1 / VP9 / AVC adaptive video-only streams
+        "401" to 2160, "313" to 2160, "315" to 2160,
+        "400" to 1440, "271" to 1440, "308" to 1440,
+        "399" to 1080, "137" to 1080, "248" to 1080, "299" to 1080, "303" to 1080,
+        "398" to 720, "136" to 720, "247" to 720, "298" to 720, "302" to 720,
+        "397" to 480, "135" to 480, "244" to 480,
+        "396" to 360, "134" to 360, "243" to 360,
+        // Muxed fallbacks
+        "22" to 720, "18" to 360,
+        // Audio-only streams (ranked by approximate bitrate tier)
+        "251" to 160, "140" to 128, "250" to 70, "249" to 50, "139" to 48
+    )
+
+    fun isGooglevideoPlaybackUrl(url: String): Boolean {
+        if (url.isBlank()) return false
+        val uri = runCatching { URI(url) }.getOrNull() ?: return false
+        val host = uri.host?.lowercase(Locale.US) ?: return false
+        val path = uri.rawPath.orEmpty().lowercase(Locale.US)
+        return (host == "googlevideo.com" || host.endsWith(".googlevideo.com")) &&
+            path.contains("/videoplayback")
+    }
+
+    /**
+     * Strips `range`, `rn`, and `rbuf` query parameters while preserving all signature,
+     * expiration, and routing parameters untouched so ExoPlayer controls byte-range requests.
+     */
+    fun stripRangeParams(url: String): String {
+        val questionIdx = url.indexOf('?')
+        if (questionIdx < 0) return url
+        val fragmentIdx = url.indexOf('#', startIndex = questionIdx)
+        val base = url.substring(0, questionIdx)
+        val query = if (fragmentIdx >= 0) {
+            url.substring(questionIdx + 1, fragmentIdx)
+        } else {
+            url.substring(questionIdx + 1)
+        }
+        val fragment = if (fragmentIdx >= 0) url.substring(fragmentIdx) else ""
+
+        val kept = query.split('&').filter { param ->
+            if (param.isEmpty()) return@filter false
+            val key = param.substringBefore('=').lowercase(Locale.US)
+            key !in STRIPPED_PARAMS
+        }
+        return if (kept.isEmpty()) {
+            "$base$fragment"
+        } else {
+            "$base?${kept.joinToString("&")}$fragment"
+        }
+    }
+
+    fun extractQueryParam(url: String, name: String): String? {
+        val query = url.substringAfter('?', missingDelimiterValue = "")
+            .substringBefore('#')
+        if (query.isEmpty()) return null
+        val target = name.lowercase(Locale.US)
+        for (pair in query.split('&')) {
+            val eq = pair.indexOf('=')
+            val key = (if (eq >= 0) pair.substring(0, eq) else pair).lowercase(Locale.US)
+            if (key == target) {
+                val rawValue = if (eq >= 0) pair.substring(eq + 1) else ""
+                return runCatching { URLDecoder.decode(rawValue, "UTF-8") }.getOrDefault(rawValue)
+            }
+        }
+        return null
+    }
+
+    fun detectStreamKind(url: String): StreamKind {
+        val itag = extractQueryParam(url, "itag")
+        if (itag != null && itag in MUXED_ITAGS) {
+            return StreamKind.MUXED
+        }
+        val mime = extractQueryParam(url, "mime")?.lowercase(Locale.US).orEmpty()
+        return when {
+            mime.startsWith("video/") -> StreamKind.VIDEO_ONLY
+            mime.startsWith("audio/") -> StreamKind.AUDIO_ONLY
+            else -> StreamKind.UNKNOWN
+        }
+    }
+
+    fun estimateQualityScore(url: String): Int {
+        val itag = extractQueryParam(url, "itag")
+        return QUALITY_SCORES[itag] ?: 0
+    }
+}
+
+/**
+ * Thread-safe accumulator collecting candidate streams observed for a single video watch request.
+ */
+class SniffedStreamAccumulator(
+    private val videoId: String
+) {
+    @Volatile
+    private var bestVideoUrl: String? = null
+    @Volatile
+    private var bestVideoScore: Int = -1
+    @Volatile
+    private var bestAudioUrl: String? = null
+    @Volatile
+    private var bestAudioScore: Int = -1
+    @Volatile
+    private var bestMuxedUrl: String? = null
+    @Volatile
+    private var bestMuxedScore: Int = -1
+    @Volatile
+    private var capturedHeaders: Map<String, String> = emptyMap()
+
+    @Synchronized
+    fun onCandidateUrl(rawUrl: String, headers: Map<String, String>) {
+        if (!StreamSniffer.isGooglevideoPlaybackUrl(rawUrl)) return
+        val cleanUrl = StreamSniffer.stripRangeParams(rawUrl)
+        val kind = StreamSniffer.detectStreamKind(cleanUrl)
+        val score = StreamSniffer.estimateQualityScore(cleanUrl)
+
+        if (headers.isNotEmpty()) {
+            capturedHeaders = capturedHeaders + headers
+        }
+
+        when (kind) {
+            StreamKind.VIDEO_ONLY -> {
+                if (bestVideoUrl == null || score >= bestVideoScore) {
+                    bestVideoUrl = cleanUrl
+                    bestVideoScore = score
+                }
+            }
+            StreamKind.AUDIO_ONLY -> {
+                if (bestAudioUrl == null || score >= bestAudioScore) {
+                    bestAudioUrl = cleanUrl
+                    bestAudioScore = score
+                }
+            }
+            StreamKind.MUXED -> {
+                if (bestMuxedUrl == null || score >= bestMuxedScore) {
+                    bestMuxedUrl = cleanUrl
+                    bestMuxedScore = score
+                }
+            }
+            StreamKind.UNKNOWN -> Unit
+        }
+    }
+
+    @Synchronized
+    fun hasCompleteHdPair(): Boolean = bestVideoUrl != null && bestAudioUrl != null
+
+    @Synchronized
+    fun hasPlayableFallback(): Boolean = hasCompleteHdPair() || bestMuxedUrl != null
+
+    @Synchronized
+    fun buildStreamData(): StreamData? {
+        val video = bestVideoUrl
+        val audio = bestAudioUrl
+        val muxed = bestMuxedUrl
+
+        return when {
+            video != null && audio != null -> StreamData(
+                videoId = videoId,
+                videoUrl = video,
+                audioUrl = audio,
+                qualities = listOf("Auto", "1080p", "720p", "480p"),
+                captionsAvailable = true,
+                requestHeaders = capturedHeaders
+            )
+            muxed != null -> StreamData(
+                videoId = videoId,
+                videoUrl = muxed,
+                audioUrl = null,
+                qualities = listOf("Auto", "720p", "480p"),
+                captionsAvailable = true,
+                requestHeaders = capturedHeaders
+            )
+            video != null -> StreamData(
+                videoId = videoId,
+                videoUrl = video,
+                audioUrl = null,
+                qualities = listOf("Auto", "1080p", "720p", "480p"),
+                captionsAvailable = true,
+                requestHeaders = capturedHeaders
+            )
+            else -> null
+        }
+    }
+}
