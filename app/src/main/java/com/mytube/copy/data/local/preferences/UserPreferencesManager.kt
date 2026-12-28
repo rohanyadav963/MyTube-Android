@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -29,7 +30,12 @@ data class UserPreferences(
     val defaultPlaybackQuality: String = "Auto",
     val autoplayEnabled: Boolean = true,
     val defaultPlaybackSpeed: Float = 1.0f,
-    val lastSessionCheckMs: Long = 0L
+    val lastSessionCheckMs: Long = 0L,
+    val adBlockEnabled: Boolean = true,
+    val totalAdsBlocked: Long = 0L,
+    val filterRuleCount: Int = 0,
+    val filtersLastUpdatedMs: Long = 0L,
+    val customFilterUrl: String = ""
 )
 
 @Singleton
@@ -45,6 +51,11 @@ class UserPreferencesManager @Inject constructor(
         val AUTOPLAY_ENABLED = booleanPreferencesKey("autoplay_enabled")
         val DEFAULT_PLAYBACK_SPEED = floatPreferencesKey("default_playback_speed")
         val LAST_SESSION_CHECK_MS = longPreferencesKey("last_session_check_ms")
+        val AD_BLOCK_ENABLED = booleanPreferencesKey("ad_block_enabled")
+        val TOTAL_ADS_BLOCKED = longPreferencesKey("total_ads_blocked")
+        val FILTER_RULE_COUNT = intPreferencesKey("filter_rule_count")
+        val FILTERS_LAST_UPDATED_MS = longPreferencesKey("filters_last_updated_ms")
+        val CUSTOM_FILTER_URL = stringPreferencesKey("custom_filter_url")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.myTubeDataStore.data
@@ -63,7 +74,12 @@ class UserPreferencesManager @Inject constructor(
                 defaultPlaybackQuality = prefs[Keys.DEFAULT_PLAYBACK_QUALITY] ?: "Auto",
                 autoplayEnabled = prefs[Keys.AUTOPLAY_ENABLED] ?: true,
                 defaultPlaybackSpeed = prefs[Keys.DEFAULT_PLAYBACK_SPEED] ?: 1.0f,
-                lastSessionCheckMs = prefs[Keys.LAST_SESSION_CHECK_MS] ?: 0L
+                lastSessionCheckMs = prefs[Keys.LAST_SESSION_CHECK_MS] ?: 0L,
+                adBlockEnabled = prefs[Keys.AD_BLOCK_ENABLED] ?: true,
+                totalAdsBlocked = prefs[Keys.TOTAL_ADS_BLOCKED] ?: 0L,
+                filterRuleCount = prefs[Keys.FILTER_RULE_COUNT] ?: 0,
+                filtersLastUpdatedMs = prefs[Keys.FILTERS_LAST_UPDATED_MS] ?: 0L,
+                customFilterUrl = prefs[Keys.CUSTOM_FILTER_URL] ?: ""
             )
         }
 
@@ -107,6 +123,33 @@ class UserPreferencesManager @Inject constructor(
     suspend fun setDefaultPlaybackSpeed(speed: Float) {
         context.myTubeDataStore.edit { prefs ->
             prefs[Keys.DEFAULT_PLAYBACK_SPEED] = speed.coerceIn(0.5f, 2.0f)
+        }
+    }
+
+    suspend fun setAdBlockEnabled(enabled: Boolean) {
+        context.myTubeDataStore.edit { prefs ->
+            prefs[Keys.AD_BLOCK_ENABLED] = enabled
+        }
+    }
+
+    suspend fun incrementAdsBlocked(delta: Long = 1L) {
+        if (delta <= 0L) return
+        context.myTubeDataStore.edit { prefs ->
+            val current = prefs[Keys.TOTAL_ADS_BLOCKED] ?: 0L
+            prefs[Keys.TOTAL_ADS_BLOCKED] = current + delta
+        }
+    }
+
+    suspend fun updateFilterMetadata(ruleCount: Int, updatedAtMs: Long) {
+        context.myTubeDataStore.edit { prefs ->
+            prefs[Keys.FILTER_RULE_COUNT] = ruleCount
+            prefs[Keys.FILTERS_LAST_UPDATED_MS] = updatedAtMs
+        }
+    }
+
+    suspend fun setCustomFilterUrl(url: String) {
+        context.myTubeDataStore.edit { prefs ->
+            prefs[Keys.CUSTOM_FILTER_URL] = url.trim()
         }
     }
 }
