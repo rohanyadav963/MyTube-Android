@@ -13,7 +13,8 @@ data class PlaybackEventSnapshot(
     val ended: Boolean = false,
     val errorMessage: String? = null,
     val isHttp403: Boolean = false,
-    val isPlaybackError: Boolean = false
+    val isPlaybackError: Boolean = false,
+    val videoAspectRatio: Float = 0f
 )
 
 interface PlayerEngine {

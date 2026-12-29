@@ -156,25 +156,44 @@ class PlayerViewModelTest {
     }
 
     @Test
-    fun `http 403 error retries once and then falls back to IFrame player`() = runTest(testDispatcher) {
+    fun `http 403 error falls back immediately to IFrame player`() = runTest(testDispatcher) {
         val video = repository.getHomeFeed(FeedCategory.ALL).first()
         viewModel.playVideo(video)
         testDispatcher.scheduler.advanceTimeBy(1_000)
         testDispatcher.scheduler.runCurrent()
 
         assertEquals(1, fakeEngine.loadCount)
-        fakeEngine.seekTo(22_000L)
-        fakeEngine.emitHttp403()
-        testDispatcher.scheduler.advanceTimeBy(1_000)
-        testDispatcher.scheduler.runCurrent()
-
-        assertEquals(2, fakeEngine.loadCount)
-        assertEquals(22_000L, fakeEngine.lastSeekMs)
-
-        // Second 403 seamlessly switches to android-youtube-player IFrame fallback
         fakeEngine.emitHttp403()
         testDispatcher.scheduler.runCurrent()
         assertTrue(viewModel.uiState.value.useIFrameFallback)
+        assertTrue(fakeEngine.stopped)
+        viewModel.dismiss()
+    }
+
+    @Test
+    fun `re-opening same video after dismiss cleanly expands and resets fallback state`() = runTest(testDispatcher) {
+        val video = repository.getHomeFeed(FeedCategory.ALL).first()
+        viewModel.playVideo(video)
+        testDispatcher.scheduler.advanceTimeBy(500)
+        testDispatcher.scheduler.runCurrent()
+        assertEquals(PlayerState.EXPANDED, viewModel.uiState.value.playerState)
+
+        // Force fallback then dismiss completely
+        fakeEngine.emitHttp403()
+        testDispatcher.scheduler.runCurrent()
+        assertTrue(viewModel.uiState.value.useIFrameFallback)
+        viewModel.dismiss()
+        assertEquals(PlayerState.HIDDEN, viewModel.uiState.value.playerState)
+
+        // Tapping the EXACT same video card must re-open EXPANDED with clean reset state
+        viewModel.playVideo(video)
+        testDispatcher.scheduler.advanceTimeBy(500)
+        testDispatcher.scheduler.runCurrent()
+        assertEquals(PlayerState.EXPANDED, viewModel.uiState.value.playerState)
+        assertEquals(video.id, viewModel.uiState.value.currentVideo?.id)
+        assertFalse(viewModel.uiState.value.useIFrameFallback)
+        assertNull(viewModel.uiState.value.errorMessage)
+        assertEquals(2, fakeEngine.loadCount)
         viewModel.dismiss()
     }
 

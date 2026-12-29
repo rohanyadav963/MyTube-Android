@@ -70,6 +70,8 @@ class Media3PlayerEngine(
         .setId("mytube_copy_media_session")
         .build()
 
+    private var currentVideoAspectRatio: Float = 0f
+
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             Log.i(TAG, "isPlaying=$isPlaying posMs=${exoPlayer.currentPosition}")
@@ -89,7 +91,12 @@ class Media3PlayerEngine(
         }
 
         override fun onVideoSizeChanged(videoSize: VideoSize) {
-            Log.i(TAG, "onVideoSizeChanged width=${videoSize.width} height=${videoSize.height}")
+            if (videoSize.width > 0 && videoSize.height > 0) {
+                currentVideoAspectRatio = (videoSize.width.toFloat() * videoSize.pixelWidthHeightRatio) /
+                    videoSize.height.toFloat()
+            }
+            Log.i(TAG, "onVideoSizeChanged width=${videoSize.width} height=${videoSize.height} ratio=$currentVideoAspectRatio")
+            emitSnapshot()
         }
 
         override fun onRenderedFirstFrame() {
@@ -271,6 +278,7 @@ class Media3PlayerEngine(
     }
 
     override fun stopAndClear() {
+        currentVideoAspectRatio = 0f
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
         emitSnapshot()
@@ -285,7 +293,8 @@ class Media3PlayerEngine(
             currentPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L),
             bufferedPositionMs = exoPlayer.bufferedPosition.coerceAtLeast(0L),
             ended = exoPlayer.playbackState == Player.STATE_ENDED,
-            errorMessage = null
+            errorMessage = null,
+            videoAspectRatio = currentVideoAspectRatio
         )
     }
 

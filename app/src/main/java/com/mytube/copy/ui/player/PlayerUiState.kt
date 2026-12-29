@@ -27,6 +27,7 @@ data class PlayerUiState(
     val isLoadingMoreRelated: Boolean = false,
     val canLoadMoreRelated: Boolean = true,
     val useIFrameFallback: Boolean = false,
+    val videoAspectRatio: Float = 16f / 9f,
     val errorMessage: String? = null
 ) {
     val effectiveSpeed: Float get() = if (isTempFastSpeed) 2.0f else playbackSpeed

@@ -260,6 +260,20 @@ class NewPipeYouTubeRepositoryImpl @Inject constructor() : YouTubeRepository {
                     useIFrameFallback = true
                 )
             }
+        } catch (_: org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException) {
+            StreamData(
+                videoId = videoId,
+                videoUrl = url,
+                relatedVideos = relatedCache[videoId].orEmpty(),
+                useIFrameFallback = true
+            )
+        } catch (_: org.schabi.newpipe.extractor.exceptions.ExtractionException) {
+            StreamData(
+                videoId = videoId,
+                videoUrl = url,
+                relatedVideos = relatedCache[videoId].orEmpty(),
+                useIFrameFallback = true
+            )
         } catch (_: Throwable) {
             // Strict copyright/label restriction or extraction error: seamless IFrame player fallback
             StreamData(

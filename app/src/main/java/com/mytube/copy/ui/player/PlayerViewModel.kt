@@ -97,6 +97,7 @@ class PlayerViewModel private constructor(
                     durationMs = if (event.durationMs > 0L) event.durationMs else state.durationMs,
                     currentPositionMs = event.currentPositionMs,
                     bufferedPositionMs = event.bufferedPositionMs,
+                    videoAspectRatio = if (event.videoAspectRatio > 0.2f) event.videoAspectRatio else state.videoAspectRatio,
                     errorMessage = event.errorMessage
                 )
             }
@@ -181,8 +182,7 @@ class PlayerViewModel private constructor(
         val resumeMs = _uiState.value.currentPositionMs.takeIf { it > 0L }
             ?: libraryStore.getLastPlaybackPositionMs(video.id)
 
-        // Instant fallback: if separate merged video+audio failed due to decoder/codec mismatch,
-        // switch straight to the clean muxed MP4 stream (ProgressiveMediaSource) before falling back.
+        // Instant muxed MP4 fallback when separate merged video+audio fails on codec mismatch.
         val muxedFallback = currentStream?.fallbackMuxedUrl
         if (preferMuxedFallback &&
             !muxedFallback.isNullOrBlank() &&
@@ -198,7 +198,7 @@ class PlayerViewModel private constructor(
                 it.copy(
                     streamData = fallbackStream,
                     isBuffering = true,
-                    errorMessage = "Retrying stream..."
+                    errorMessage = null
                 )
             }
             playerEngine.load(video, fallbackStream, autoPlay = true)
@@ -209,38 +209,25 @@ class PlayerViewModel private constructor(
             return
         }
 
-        if (streamRecoveryAttempts >= MAX_STREAM_RECOVERY_ATTEMPTS) {
-            // Switch seamlessly to official android-youtube-player IFrame fallback instead of stalling.
-            activateIFrameFallback()
-            return
-        }
-        streamRecoveryAttempts++
-
-        recoveryJob?.cancel()
-        recoveryJob = viewModelScope.launch {
-            _uiState.update { it.copy(isBuffering = true, errorMessage = "Retrying stream...") }
-            try {
-                val freshStream = repository.getStreamData(video.id)
-                if (freshStream.useIFrameFallback) {
-                    activateIFrameFallback()
-                    return@launch
-                }
-                _uiState.update { it.copy(streamData = freshStream, errorMessage = null) }
-                playerEngine.load(video, freshStream, autoPlay = true)
-                startPlaybackWatchdog(video.id)
-                if (!video.isLive && resumeMs > 1_000L) {
-                    playerEngine.seekTo(resumeMs)
-                }
-            } catch (_: Throwable) {
-                activateIFrameFallback()
-            }
-        }
+        // Immediately switch to official android-youtube-player IFrame fallback on any
+        // PlaybackException / HTTP 403 so restricted tracks start playing with zero hangs.
+        activateIFrameFallback()
     }
 
     fun playVideo(video: VideoItem, pushToBackStack: Boolean = true) {
-        val current = _uiState.value.currentVideo
-        if (current != null && current.id == video.id && _uiState.value.playerState != PlayerState.HIDDEN) {
-            expand()
+        val currentState = _uiState.value
+        val current = currentState.currentVideo
+        if (current != null &&
+            current.id == video.id &&
+            currentState.playerState != PlayerState.HIDDEN &&
+            currentState.errorMessage == null
+        ) {
+            _uiState.update {
+                it.copy(
+                    playerState = PlayerState.EXPANDED,
+                    errorMessage = null
+                )
+            }
             return
         }
         persistCurrentProgress(force = true)
@@ -251,6 +238,8 @@ class PlayerViewModel private constructor(
 
         lastSavedProgressMs = -1L
         streamRecoveryAttempts = 0
+        loadJob?.cancel()
+        progressJob?.cancel()
         recoveryJob?.cancel()
         watchdogJob?.cancel()
         val resumeMs = libraryStore.getLastPlaybackPositionMs(video.id)
@@ -273,6 +262,7 @@ class PlayerViewModel private constructor(
                 isLoadingMoreRelated = false,
                 canLoadMoreRelated = true,
                 useIFrameFallback = false,
+                videoAspectRatio = 16f / 9f,
                 errorMessage = null
             )
         }
@@ -622,7 +612,7 @@ class PlayerViewModel private constructor(
     }
 
     companion object {
-        const val MAX_STREAM_RECOVERY_ATTEMPTS = 1
-        const val IFRAME_WATCHDOG_TIMEOUT_MS = 4_000L
+        const val MAX_STREAM_RECOVERY_ATTEMPTS = 0
+        const val IFRAME_WATCHDOG_TIMEOUT_MS = 1_800L
     }
 }

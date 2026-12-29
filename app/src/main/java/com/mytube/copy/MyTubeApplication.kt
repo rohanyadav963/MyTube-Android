@@ -48,8 +48,16 @@ class MyTubeApplication : Application(), SingletonImageLoader.Factory, Configura
         installCrashLogger()
         // Initialize NewPipeExtractor once using our shared OkHttp client.
         NewPipe.init(OkHttpDownloaderImpl(okHttpClient))
-        // Run non-blocking cache maintenance off the main thread.
+        // Pre-warm HTTP/2 + TLS connection pool and run cache maintenance off the main thread.
         appScope.launch {
+            runCatching {
+                val req = okhttp3.Request.Builder()
+                    .url("https://www.youtube.com/generate_204")
+                    .header("User-Agent", OkHttpDownloaderImpl.USER_AGENT)
+                    .get()
+                    .build()
+                okHttpClient.newCall(req).execute().use { /* keep connection warm in pool */ }
+            }
             runCatching { cacheCleanupManager.runScheduledCleanup() }
             runCatching { CacheCleanupWorker.scheduleDaily(this@MyTubeApplication) }
         }
