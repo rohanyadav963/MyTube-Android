@@ -28,40 +28,27 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.navigation.NavGraph.Companion.findStartDestination
-import androidx.navigation.compose.NavHost
-import androidx.navigation.compose.composable
-import androidx.navigation.compose.currentBackStackEntryAsState
-import androidx.navigation.compose.rememberNavController
+import com.mytube.copy.data.adblock.AdBlockEngine
+import com.mytube.copy.data.adblock.YouTubeScriptletProvider
+import com.mytube.copy.data.local.preferences.UserPreferencesManager
 import com.mytube.copy.data.scraper.HeadlessYouTubeEngine
 import com.mytube.copy.domain.model.PlayerState
 import com.mytube.copy.ui.account.AccountBottomSheet
 import com.mytube.copy.ui.account.AccountViewModel
 import com.mytube.copy.ui.account.GoogleLoginScreen
-import com.mytube.copy.ui.home.HomeScreen
-import com.mytube.copy.ui.library.LibraryScreen
-import com.mytube.copy.ui.navigation.AppRoutes
-import com.mytube.copy.ui.navigation.MyTubeBottomBar
-import com.mytube.copy.ui.navigation.TopLevelDestination
-import com.mytube.copy.ui.player.MiniPlayerHeight
+import com.mytube.copy.ui.hybrid.HybridMainScreen
 import com.mytube.copy.ui.player.PipHelper
-import com.mytube.copy.ui.player.PlayerOverlay
 import com.mytube.copy.ui.player.PlayerViewModel
-import com.mytube.copy.ui.search.SearchScreen
-import com.mytube.copy.ui.subscriptions.SubscriptionsScreen
 import com.mytube.copy.ui.theme.MyTubeTheme
 import com.mytube.copy.ui.theme.YtBackground
 import com.mytube.copy.ui.theme.YtSurfaceElevated
@@ -78,6 +65,15 @@ class MainActivity : ComponentActivity() {
 
     @Inject
     lateinit var headlessYouTubeEngine: HeadlessYouTubeEngine
+
+    @Inject
+    lateinit var adBlockEngine: AdBlockEngine
+
+    @Inject
+    lateinit var scriptletProvider: YouTubeScriptletProvider
+
+    @Inject
+    lateinit var preferencesManager: UserPreferencesManager
 
     private val pipReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -107,6 +103,9 @@ class MainActivity : ComponentActivity() {
                 MyTubeAppShell(
                     playerViewModel = playerViewModel,
                     accountViewModel = accountViewModel,
+                    adBlockEngine = adBlockEngine,
+                    scriptletProvider = scriptletProvider,
+                    preferencesManager = preferencesManager,
                     onEnterPip = {
                         PipHelper.enterPip(this, playerViewModel.uiState.value.isPlaying)
                     }
@@ -157,11 +156,11 @@ class MainActivity : ComponentActivity() {
 private fun MyTubeAppShell(
     playerViewModel: PlayerViewModel,
     accountViewModel: AccountViewModel,
+    adBlockEngine: AdBlockEngine,
+    scriptletProvider: YouTubeScriptletProvider,
+    preferencesManager: UserPreferencesManager,
     onEnterPip: () -> Unit
 ) {
-    val navController = rememberNavController()
-    val backStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = backStackEntry?.destination?.route
     val playerUiState by playerViewModel.uiState.collectAsStateWithLifecycle()
     val accountPrefs by accountViewModel.preferences.collectAsStateWithLifecycle()
     val isUpdatingFilters by accountViewModel.isUpdatingFilters.collectAsStateWithLifecycle()
@@ -169,6 +168,8 @@ private fun MyTubeAppShell(
     val isClearingCache by accountViewModel.isClearingCache.collectAsStateWithLifecycle()
 
     var showAccountSheet by remember { mutableStateOf(false) }
+    var showGoogleLogin by remember { mutableStateOf(false) }
+    var sessionReloadSignal by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(showAccountSheet) {
         if (showAccountSheet) {
@@ -196,10 +197,11 @@ private fun MyTubeAppShell(
             onSignInClick = {
                 showAccountSheet = false
                 playerViewModel.minimize()
-                navController.navigate(AppRoutes.GOOGLE_LOGIN)
+                showGoogleLogin = true
             },
             onRefreshSessionClick = {
                 accountViewModel.refreshSession { active ->
+                    if (active) sessionReloadSignal++
                     showMessage(
                         if (active) "Session is active" else "Session expired — please sign in again"
                     )
@@ -208,6 +210,7 @@ private fun MyTubeAppShell(
             onSignOutClick = {
                 accountViewModel.signOut {
                     showAccountSheet = false
+                    sessionReloadSignal++
                     showMessage("Signed out")
                 }
             },
@@ -259,153 +262,38 @@ private fun MyTubeAppShell(
         }
     }
 
-    // Auto-hide bottom bar on scroll down or when expanded/fullscreen/PiP/login
-    var bottomBarVisibleByScroll by remember { mutableStateOf(true) }
-    val bottomBarScrollConnection = remember {
-        object : NestedScrollConnection {
-            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (available.y < -10f) bottomBarVisibleByScroll = false
-                if (available.y > 10f) bottomBarVisibleByScroll = true
-                return Offset.Zero
-            }
-        }
-    }
-
-    val isTopLevelRoute = TopLevelDestination.items.any { it.route == currentRoute }
-    val showBottomBar = isTopLevelRoute &&
-        bottomBarVisibleByScroll &&
-        playerUiState.playerState != PlayerState.EXPANDED &&
-        playerUiState.playerState != PlayerState.PIP
-
-    val bottomNavHeight = if (showBottomBar) 58.dp else 0.dp
-    val miniPlayerPadding = if (
-        playerUiState.playerState == PlayerState.MINIMIZED &&
-        currentRoute != AppRoutes.GOOGLE_LOGIN
-    ) {
-        MiniPlayerHeight
-    } else {
-        0.dp
-    }
-    val totalBottomPadding = bottomNavHeight + miniPlayerPadding
-
-    LaunchedEffect(currentRoute) {
-        bottomBarVisibleByScroll = true
-    }
-
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(YtBackground)
-            .nestedScroll(bottomBarScrollConnection)
     ) {
-        NavHost(
-            navController = navController,
-            startDestination = TopLevelDestination.Home.route,
+        HybridMainScreen(
+            playerViewModel = playerViewModel,
+            accountPrefs = accountPrefs,
+            adBlockEngine = adBlockEngine,
+            scriptletProvider = scriptletProvider,
+            preferencesManager = preferencesManager,
+            sessionReloadSignal = sessionReloadSignal,
+            onAccountClick = { showAccountSheet = true },
+            onEnterPipRequested = onEnterPip,
+            onShowMessage = showMessage
+        )
+
+        AnimatedVisibility(
+            visible = showGoogleLogin,
+            enter = slideInVertically(initialOffsetY = { it / 3 }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { it / 3 }) + fadeOut(),
             modifier = Modifier.fillMaxSize()
         ) {
-            composable(TopLevelDestination.Home.route) {
-                HomeScreen(
-                    bottomContentPadding = totalBottomPadding,
-                    isLoggedIn = accountPrefs.isLoggedIn,
-                    accountName = accountPrefs.accountName,
-                    accountAvatarUrl = accountPrefs.accountAvatarUrl,
-                    onAccountClick = { showAccountSheet = true },
-                    onVideoClick = { video -> playerViewModel.playVideo(video) },
-                    onSearchClick = { navController.navigate(AppRoutes.SEARCH) },
-                    onShowMessage = showMessage
-                )
-            }
-
-            composable(TopLevelDestination.Subscriptions.route) {
-                SubscriptionsScreen(
-                    bottomContentPadding = totalBottomPadding,
-                    isLoggedIn = accountPrefs.isLoggedIn,
-                    accountName = accountPrefs.accountName,
-                    accountAvatarUrl = accountPrefs.accountAvatarUrl,
-                    onAccountClick = { showAccountSheet = true },
-                    onVideoClick = { video -> playerViewModel.playVideo(video) },
-                    onSearchClick = { navController.navigate(AppRoutes.SEARCH) },
-                    onShowMessage = showMessage
-                )
-            }
-
-            composable(TopLevelDestination.Library.route) {
-                LibraryScreen(
-                    bottomContentPadding = totalBottomPadding,
-                    isLoggedIn = accountPrefs.isLoggedIn,
-                    accountName = accountPrefs.accountName,
-                    accountAvatarUrl = accountPrefs.accountAvatarUrl,
-                    onAccountClick = { showAccountSheet = true },
-                    onVideoClick = { video -> playerViewModel.playVideo(video) },
-                    onSearchClick = { navController.navigate(AppRoutes.SEARCH) }
-                )
-            }
-
-            composable(
-                route = AppRoutes.SEARCH,
-                enterTransition = { slideInHorizontally(initialOffsetX = { it / 3 }) + fadeIn() },
-                exitTransition = { slideOutHorizontally(targetOffsetX = { it / 3 }) + fadeOut() },
-                popEnterTransition = { fadeIn() },
-                popExitTransition = { slideOutHorizontally(targetOffsetX = { it / 3 }) + fadeOut() }
-            ) {
-                SearchScreen(
-                    bottomContentPadding = miniPlayerPadding,
-                    onBackClick = { navController.popBackStack() },
-                    onVideoClick = { video -> playerViewModel.playVideo(video) },
-                    onShowMessage = showMessage
-                )
-            }
-
-            composable(
-                route = AppRoutes.GOOGLE_LOGIN,
-                enterTransition = { slideInVertically(initialOffsetY = { it / 3 }) + fadeIn() },
-                exitTransition = { slideOutVertically(targetOffsetY = { it / 3 }) + fadeOut() },
-                popEnterTransition = { fadeIn() },
-                popExitTransition = { slideOutVertically(targetOffsetY = { it / 3 }) + fadeOut() }
-            ) {
-                GoogleLoginScreen(
-                    onLoginSuccess = { name, avatarUrl ->
-                        accountViewModel.onGoogleLoginConnected(name, avatarUrl)
-                        val label = name?.takeIf { it.isNotBlank() }?.let { "Signed in as $it" } ?: "Account connected"
-                        showMessage(label)
-                        navController.popBackStack()
-                    },
-                    onClose = { navController.popBackStack() }
-                )
-            }
-        }
-
-        // Auto-hiding Bottom Navigation Bar
-        AnimatedVisibility(
-            visible = showBottomBar,
-            enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
-            exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
-            modifier = Modifier.align(Alignment.BottomCenter)
-        ) {
-            MyTubeBottomBar(
-                currentRoute = currentRoute,
-                onNavigate = { destination ->
-                    if (currentRoute != destination.route) {
-                        navController.navigate(destination.route) {
-                            popUpTo(navController.graph.findStartDestination().id) {
-                                saveState = true
-                            }
-                            launchSingleTop = true
-                            restoreState = true
-                        }
-                    }
-                }
-            )
-        }
-
-        // Root Player Overlay above navigation graph (hidden only on Google login route)
-        if (currentRoute != AppRoutes.GOOGLE_LOGIN) {
-            PlayerOverlay(
-                viewModel = playerViewModel,
-                bottomNavHeight = bottomNavHeight,
-                onShowMessage = showMessage,
-                onEnterPipRequested = onEnterPip,
-                modifier = Modifier.fillMaxSize()
+            GoogleLoginScreen(
+                onLoginSuccess = { name, avatarUrl ->
+                    accountViewModel.onGoogleLoginConnected(name, avatarUrl)
+                    val label = name?.takeIf { it.isNotBlank() }?.let { "Signed in as $it" } ?: "Account connected"
+                    showMessage(label)
+                    sessionReloadSignal++
+                    showGoogleLogin = false
+                },
+                onClose = { showGoogleLogin = false }
             )
         }
 
@@ -413,7 +301,7 @@ private fun MyTubeAppShell(
             hostState = snackbarHostState,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = totalBottomPadding + 12.dp)
+                .padding(bottom = if (playerUiState.playerState == PlayerState.MINIMIZED) 138.dp else 72.dp)
         ) { data ->
             Snackbar(
                 snackbarData = data,
