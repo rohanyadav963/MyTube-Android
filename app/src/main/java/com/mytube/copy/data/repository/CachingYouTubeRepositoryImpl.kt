@@ -125,6 +125,10 @@ class CachingYouTubeRepositoryImpl @Inject constructor(
         return remoteRepository.getChannels()
     }
 
+    override fun resetConnectionPool() {
+        remoteRepository.resetConnectionPool()
+    }
+
     companion object {
         const val MAX_CACHED_HOME_VIDEOS = 100
     }

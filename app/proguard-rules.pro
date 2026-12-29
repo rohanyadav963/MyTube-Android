@@ -36,10 +36,12 @@
 }
 
 # NewPipeExtractor + Rhino + Jsoup + NanoJson + Protobuf
+-keep class org.schabi.newpipe.** { *; }
 -keep class org.schabi.newpipe.extractor.** { *; }
--dontwarn org.schabi.newpipe.extractor.**
+-dontwarn org.schabi.newpipe.**
 -keep class org.mozilla.javascript.** { *; }
 -keep class org.mozilla.classfile.** { *; }
+-dontwarn org.mozilla.javascript.**
 -dontwarn org.mozilla.**
 -dontwarn javax.script.**
 -dontwarn org.jsoup.**

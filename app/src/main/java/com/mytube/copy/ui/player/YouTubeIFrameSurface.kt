@@ -54,6 +54,7 @@ fun YouTubeIFrameSurface(
                 .controls(1)
                 .rel(0)
                 .ivLoadPolicy(3)
+                .origin("https://www.youtube.com")
                 .build()
             initialize(
                 object : AbstractYouTubePlayerListener() {
@@ -117,6 +118,8 @@ fun YouTubeIFrameSurface(
     DisposableEffect(lifecycleOwner, playerView) {
         lifecycleOwner.lifecycle.addObserver(playerView)
         onDispose {
+            runCatching { activePlayer?.pause() }
+            activePlayer = null
             lifecycleOwner.lifecycle.removeObserver(playerView)
             playerView.release()
         }

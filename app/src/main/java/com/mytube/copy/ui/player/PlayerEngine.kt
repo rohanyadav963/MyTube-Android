@@ -14,6 +14,7 @@ data class PlaybackEventSnapshot(
     val errorMessage: String? = null,
     val isHttp403: Boolean = false,
     val isPlaybackError: Boolean = false,
+    val isNetworkError: Boolean = false,
     val videoAspectRatio: Float = 0f
 )
 

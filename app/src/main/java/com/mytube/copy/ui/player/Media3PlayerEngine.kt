@@ -105,14 +105,16 @@ class Media3PlayerEngine(
 
         override fun onPlayerError(error: PlaybackException) {
             val is403 = isHttp403Error(error)
-            Log.e(TAG, "ExoPlayer error (code=${error.errorCodeName}, is403=$is403): ${error.message}", error)
+            val isNetwork = isNetworkConnectionError(error)
+            Log.e(TAG, "ExoPlayer error (code=${error.errorCodeName}, is403=$is403, isNetwork=$isNetwork): ${error.message}", error)
             eventCallback?.invoke(
                 snapshot().copy(
                     isBuffering = false,
                     isPlaying = false,
-                    errorMessage = "Retrying stream...",
+                    errorMessage = if (isNetwork) "Waiting for network…" else "Retrying stream...",
                     isHttp403 = is403,
-                    isPlaybackError = true
+                    isPlaybackError = true,
+                    isNetworkError = isNetwork
                 )
             )
         }
@@ -226,6 +228,26 @@ class Media3PlayerEngine(
         }
         return error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS &&
             error.message?.contains("403") == true
+    }
+
+    private fun isNetworkConnectionError(error: PlaybackException): Boolean {
+        if (error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
+        ) {
+            return true
+        }
+        var cause: Throwable? = error.cause
+        while (cause != null) {
+            if (cause is java.net.UnknownHostException ||
+                cause is java.net.SocketTimeoutException ||
+                cause is java.net.ConnectException ||
+                cause is java.net.NoRouteToHostException
+            ) {
+                return true
+            }
+            cause = cause.cause
+        }
+        return false
     }
 
     companion object {

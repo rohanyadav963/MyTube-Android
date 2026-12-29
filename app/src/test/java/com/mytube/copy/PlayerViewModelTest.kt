@@ -88,11 +88,16 @@ class PlayerViewModelTest {
     }
 
     @Test
-    fun `four second stall watchdog activates IFrame fallback`() = runTest(testDispatcher) {
+    fun `eight second startup watchdog activates IFrame fallback`() = runTest(testDispatcher) {
+        assertEquals(8_000L, PlayerViewModel.IFRAME_WATCHDOG_TIMEOUT_MS)
+        assertEquals(6_000L, PlayerViewModel.MID_PLAYBACK_STALL_TIMEOUT_MS)
+        assertEquals(4, PlayerViewModel.MAX_STREAM_RECOVERY_ATTEMPTS)
+        assertEquals(10_000L, PlayerViewModel.RECOVERY_RESET_ADVANCE_MS)
+
         fakeEngine.stayStalledOnLoad = true
         val video = repository.getHomeFeed(FeedCategory.ALL).first()
         viewModel.playVideo(video)
-        testDispatcher.scheduler.advanceTimeBy(1_000)
+        testDispatcher.scheduler.advanceTimeBy(4_000)
         testDispatcher.scheduler.runCurrent()
         assertFalse(viewModel.uiState.value.useIFrameFallback)
 
@@ -150,13 +155,13 @@ class PlayerViewModelTest {
 
     @Test
     fun `posting comment prepends comment to active thread`() = runTest(testDispatcher) {
-        viewModel.postComment("Clean v3.1.0 build!")
+        viewModel.postComment("Clean v3.2.2 build!")
         advanceUntilIdle()
-        assertEquals("Clean v3.1.0 build!", viewModel.uiState.value.comments.first().text)
+        assertEquals("Clean v3.2.2 build!", viewModel.uiState.value.comments.first().text)
     }
 
     @Test
-    fun `mid-playback 403 refreshes stream at lastKnownPositionMs and resets retry budget after advancing`() = runTest(testDispatcher) {
+    fun `mid-playback 403 evicts connection pool, refreshes at lastKnownPositionMs, resets after 10s, and falls back after 4 failures`() = runTest(testDispatcher) {
         val video = repository.getHomeFeed(FeedCategory.ALL).first()
         viewModel.playVideo(video)
         testDispatcher.scheduler.advanceTimeBy(500)
@@ -168,28 +173,53 @@ class PlayerViewModelTest {
         testDispatcher.scheduler.advanceTimeBy(500)
         testDispatcher.scheduler.runCurrent()
 
-        // Must re-extract fresh stream and seek straight back to 5:00 without switching UI
+        assertEquals(1, repository.resetPoolCount)
         assertEquals(2, fakeEngine.loadCount)
         assertEquals(300_000L, fakeEngine.lastSeekMs)
         assertFalse(viewModel.uiState.value.useIFrameFallback)
 
-        // Advance playback by 20s -> resets recovery budget for unlimited watch time
-        fakeEngine.seekTo(320_000L)
+        // Advance playback by 12s while playing -> resets recovery budget for unlimited watch time
+        fakeEngine.seekTo(312_000L)
+        fakeEngine.play()
         fakeEngine.emitHttp403()
         testDispatcher.scheduler.advanceTimeBy(500)
         testDispatcher.scheduler.runCurrent()
+        assertEquals(2, repository.resetPoolCount)
         assertEquals(3, fakeEngine.loadCount)
-        assertEquals(320_000L, fakeEngine.lastSeekMs)
+        assertEquals(312_000L, fakeEngine.lastSeekMs)
         assertFalse(viewModel.uiState.value.useIFrameFallback)
 
-        // Two consecutive failures without advancing fall back cleanly to YouTubePlayerView
-        fakeEngine.emitHttp403()
-        testDispatcher.scheduler.advanceTimeBy(500)
-        testDispatcher.scheduler.runCurrent()
-        fakeEngine.emitHttp403()
-        testDispatcher.scheduler.advanceTimeBy(500)
-        testDispatcher.scheduler.runCurrent()
+        // Exhaust all 4 burst retries without advancing -> clean IFrame fallback
+        repeat(PlayerViewModel.MAX_STREAM_RECOVERY_ATTEMPTS) {
+            fakeEngine.emitHttp403()
+            testDispatcher.scheduler.advanceTimeBy(500)
+            testDispatcher.scheduler.runCurrent()
+        }
         assertTrue(viewModel.uiState.value.useIFrameFallback)
+        viewModel.dismiss()
+    }
+
+    @Test
+    fun `transient network error waits and auto-resumes when connectivity returns`() = runTest(testDispatcher) {
+        val video = repository.getHomeFeed(FeedCategory.ALL).first()
+        viewModel.playVideo(video)
+        testDispatcher.scheduler.advanceTimeBy(500)
+        testDispatcher.scheduler.runCurrent()
+
+        fakeEngine.seekTo(90_000L)
+        fakeEngine.emitNetworkError()
+        testDispatcher.scheduler.advanceTimeBy(2_000)
+        testDispatcher.scheduler.runCurrent()
+        // Should NOT fall back while waiting for Wi-Fi / 5G reconnection
+        assertFalse(viewModel.uiState.value.useIFrameFallback)
+        assertEquals("Waiting for network…", viewModel.uiState.value.errorMessage)
+
+        viewModel.onNetworkRestoredForTest()
+        testDispatcher.scheduler.advanceTimeBy(500)
+        testDispatcher.scheduler.runCurrent()
+        assertEquals(1, repository.resetPoolCount)
+        assertEquals(2, fakeEngine.loadCount)
+        assertEquals(90_000L, fakeEngine.lastSeekMs)
         viewModel.dismiss()
     }
 
@@ -226,6 +256,11 @@ class PlayerViewModelTest {
 
     private class FakeYouTubeRepository : YouTubeRepository {
         var forceIFrameFallback: Boolean = false
+        var resetPoolCount: Int = 0
+
+        override fun resetConnectionPool() {
+            resetPoolCount++
+        }
 
         private val sampleVideos = listOf(
             VideoItem(
@@ -306,6 +341,10 @@ class PlayerViewModelTest {
 
         fun emitHttp403() {
             callback?.invoke(currentSnap.copy(isPlaying = false, isHttp403 = true))
+        }
+
+        fun emitNetworkError() {
+            callback?.invoke(currentSnap.copy(isPlaying = false, isNetworkError = true, isPlaybackError = true))
         }
 
         override fun setListener(onEvent: (PlaybackEventSnapshot) -> Unit) {

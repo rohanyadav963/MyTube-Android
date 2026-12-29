@@ -27,19 +27,33 @@ import org.schabi.newpipe.extractor.stream.VideoStream
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.random.Random
+import okhttp3.OkHttpClient
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Curated `NewPipeExtractor` repository for MyTube v3.2.1:
+ * Curated `NewPipeExtractor` repository for MyTube v3.2.2:
  * - Home Feed (`All`) merges and deterministically shuffles fresh videos across Tech, AI,
  *   and Cybersecurity queries with per-query [Page] continuation tokens for infinite scroll.
  * - Stream URLs are NEVER cached across sessions so expired `googlevideo.com` URLs can always
  *   be freshly re-extracted mid-playback for unlimited continuous watch time.
+ * - Exposes [resetConnectionPool] to evict throttled HTTP/2 sockets before recovery.
  * - Any extraction failure falls back cleanly to `android-youtube-player` (`useIFrameFallback = true`).
  */
 @Singleton
-class NewPipeYouTubeRepositoryImpl @Inject constructor() : YouTubeRepository {
+class NewPipeYouTubeRepositoryImpl private constructor(
+    private val okHttpClient: OkHttpClient?,
+    @Suppress("UNUSED_PARAMETER") marker: Boolean
+) : YouTubeRepository {
+
+    @Inject
+    constructor(okHttpClient: OkHttpClient) : this(okHttpClient = okHttpClient, marker = false)
+
+    constructor() : this(okHttpClient = null, marker = true)
+
+    override fun resetConnectionPool() {
+        runCatching { okHttpClient?.connectionPool?.evictAll() }
+    }
 
     private val youtube = ServiceList.YouTube
 

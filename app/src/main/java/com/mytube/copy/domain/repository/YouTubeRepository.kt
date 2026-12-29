@@ -26,4 +26,5 @@ interface YouTubeRepository {
     suspend fun getComments(videoId: String): List<CommentItem>
     suspend fun getStreamData(videoId: String): StreamData
     suspend fun getChannels(): List<ChannelItem> = emptyList()
+    fun resetConnectionPool() {}
 }
