@@ -323,6 +323,20 @@ class PlayerViewModel private constructor(
         persistCurrentProgress(force = true)
     }
 
+    fun updateCurrentVideoMetadata(title: String, channelName: String) {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isEmpty()) return
+        _uiState.update { state ->
+            val current = state.currentVideo ?: return@update state
+            state.copy(
+                currentVideo = current.copy(
+                    title = cleanTitle,
+                    channelName = channelName.trim().ifBlank { current.channelName }
+                )
+            )
+        }
+    }
+
     fun playNext() {
         val next = _uiState.value.relatedVideos.firstOrNull() ?: return
         playVideo(next, pushToBackStack = true)
