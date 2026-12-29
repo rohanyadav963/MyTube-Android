@@ -1,8 +1,5 @@
 package com.mytube.copy.di
 
-import com.mytube.copy.data.adblock.AdBlockEngine
-import com.mytube.copy.data.adblock.BraveStyleAdBlockEngine
-import dagger.Binds
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -10,17 +7,6 @@ import dagger.hilt.components.SingletonComponent
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 import javax.inject.Singleton
-
-@Module
-@InstallIn(SingletonComponent::class)
-abstract class AdBlockBindingModule {
-
-    @Binds
-    @Singleton
-    abstract fun bindAdBlockEngine(
-        impl: BraveStyleAdBlockEngine
-    ): AdBlockEngine
-}
 
 @Module
 @InstallIn(SingletonComponent::class)

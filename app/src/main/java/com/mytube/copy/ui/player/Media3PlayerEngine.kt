@@ -23,7 +23,6 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.session.MediaSession
-import com.mytube.copy.data.scraper.InnertubeStreamResolver
 import com.mytube.copy.domain.model.StreamData
 import com.mytube.copy.domain.model.VideoItem
 import com.mytube.copy.ui.account.SessionCookieUtils
@@ -32,10 +31,9 @@ import com.mytube.copy.ui.account.SessionCookieUtils
  * Media3 ExoPlayer + MediaSession wrapper built strictly on ApplicationContext.
  *
  * Supports:
- * - Native HLS (`hlsManifestUrl` `.m3u8`) via [HlsMediaSource] (iOS Innertube client)
- * - Direct H.264/AVC1 MP4 + AAC MP4 via [MergingMediaSource] (ANDROID_VR Innertube client)
- * - Muxed MP4 (`itag=18/22`) via [ProgressiveMediaSource]
- * - Preserves exact Innertube client `User-Agent` without injecting conflicting browser headers.
+ * - High-quality MP4 video-only + m4a/mp4a audio via [MergingMediaSource] (from NewPipeExtractor)
+ * - Muxed progressive MP4 streams via [ProgressiveMediaSource]
+ * - Native HLS (`.m3u8`) streams via [HlsMediaSource]
  */
 @OptIn(UnstableApi::class)
 class Media3PlayerEngine(
@@ -126,8 +124,7 @@ class Media3PlayerEngine(
 
     override fun load(video: VideoItem, streamData: StreamData, autoPlay: Boolean) {
         try {
-            val clientTag = streamData.requestHeaders[InnertubeStreamResolver.HEADER_INNERTUBE_CLIENT] ?: "WEB"
-            Log.i(TAG, "load videoId=${video.id} client=$clientTag hasAudio=${!streamData.audioUrl.isNullOrBlank()} hls=${streamData.videoUrl.contains(".m3u8", ignoreCase = true)}")
+            Log.i(TAG, "load videoId=${video.id} hasAudio=${!streamData.audioUrl.isNullOrBlank()} hls=${streamData.videoUrl.contains(".m3u8", ignoreCase = true)}")
 
             val dataSourceFactory = buildHttpDataSourceFactory(streamData.requestHeaders)
             val progressiveFactory = ProgressiveMediaSource.Factory(dataSourceFactory)
@@ -174,11 +171,7 @@ class Media3PlayerEngine(
             }
 
             exoPlayer.prepare()
-            if (autoPlay) {
-                exoPlayer.playWhenReady = true
-            } else {
-                exoPlayer.playWhenReady = false
-            }
+            exoPlayer.playWhenReady = autoPlay
             emitSnapshot()
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to load stream for videoId=${video.id}", t)
@@ -196,35 +189,16 @@ class Media3PlayerEngine(
     private fun buildHttpDataSourceFactory(
         headers: Map<String, String>
     ): DefaultHttpDataSource.Factory {
-        val isInnertubeClient = headers.containsKey(InnertubeStreamResolver.HEADER_INNERTUBE_CLIENT)
         val mergedHeaders = LinkedHashMap<String, String>()
         headers.forEach { (k, v) ->
-            if (k != InnertubeStreamResolver.HEADER_INNERTUBE_CLIENT && v.isNotBlank()) {
-                mergedHeaders[k] = v
-            }
+            if (v.isNotBlank()) mergedHeaders[k] = v
         }
 
         if (mergedHeaders["User-Agent"].isNullOrBlank()) {
             mergedHeaders["User-Agent"] = SessionCookieUtils.MOBILE_CHROME_USER_AGENT
         }
-
-        // Only attach browser Referer/Cookie headers to web-scraped URLs.
-        // Innertube ANDROID_VR/IOS/ANDROID googlevideo URLs expect ONLY the matching client User-Agent.
-        if (!isInnertubeClient) {
-            if (mergedHeaders["Referer"].isNullOrBlank()) {
-                mergedHeaders["Referer"] = "https://www.youtube.com/"
-            }
-            if (mergedHeaders["Cookie"].isNullOrBlank()) {
-                val cookie = runCatching {
-                    val cm = CookieManager.getInstance()
-                    cm.getCookie("https://m.youtube.com")
-                        ?: cm.getCookie("https://youtube.com")
-                        ?: cm.getCookie("https://www.youtube.com")
-                }.getOrNull()
-                if (!cookie.isNullOrBlank()) {
-                    mergedHeaders["Cookie"] = cookie
-                }
-            }
+        if (mergedHeaders["Referer"].isNullOrBlank()) {
+            mergedHeaders["Referer"] = "https://www.youtube.com/"
         }
 
         return DefaultHttpDataSource.Factory()

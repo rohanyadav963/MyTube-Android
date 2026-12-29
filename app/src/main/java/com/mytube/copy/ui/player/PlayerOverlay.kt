@@ -209,6 +209,13 @@ fun PlayerOverlay(
         ) {
             VideoSurface(
                 player = viewModel.media3Player,
+                videoId = video.id,
+                useIFrameFallback = uiState.useIFrameFallback,
+                startPositionMs = uiState.currentPositionMs,
+                isPlayingRequested = uiState.isPlaying,
+                onIFrameStateChanged = viewModel::onIFrameStateChanged,
+                onIFrameProgressChanged = viewModel::onIFrameProgressChanged,
+                onIFrameDurationChanged = viewModel::onIFrameDurationChanged,
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -551,6 +558,13 @@ fun PlayerOverlay(
         ) {
             VideoSurface(
                 player = viewModel.media3Player,
+                videoId = video.id,
+                useIFrameFallback = uiState.useIFrameFallback,
+                startPositionMs = uiState.currentPositionMs,
+                isPlayingRequested = uiState.isPlaying || uiState.isBuffering,
+                onIFrameStateChanged = viewModel::onIFrameStateChanged,
+                onIFrameProgressChanged = viewModel::onIFrameProgressChanged,
+                onIFrameDurationChanged = viewModel::onIFrameDurationChanged,
                 modifier = if (!isFullscreen && collapse < 0.05f) {
                     Modifier
                         .fillMaxWidth()
@@ -561,13 +575,13 @@ fun PlayerOverlay(
                 }
             )
 
-            // Double-Tap Seek Ripple Overlay
-            if (collapse < 0.15f) {
+            // Double-Tap Seek Ripple Overlay (ExoPlayer mode)
+            if (collapse < 0.15f && !uiState.useIFrameFallback) {
                 DoubleTapSeekOverlay(feedback = seekFeedback)
             }
 
-            // Long-Press 2x Speed Pill
-            if (collapse < 0.15f) {
+            // Long-Press 2x Speed Pill (ExoPlayer mode)
+            if (collapse < 0.15f && !uiState.useIFrameFallback) {
                 FastSpeedPill(
                     visible = uiState.isTempFastSpeed,
                     modifier = Modifier
@@ -577,7 +591,7 @@ fun PlayerOverlay(
             }
 
             // Fullscreen Brightness / Volume Vertical HUD
-            if (isFullscreen) {
+            if (isFullscreen && !uiState.useIFrameFallback) {
                 VerticalGestureHud(
                     hud = hudFeedback,
                     modifier = Modifier
@@ -586,8 +600,8 @@ fun PlayerOverlay(
                 )
             }
 
-            // Expanded Player Controls Overlay
-            if (collapse < 0.1f) {
+            // Expanded Player Controls Overlay (hidden when YouTube IFrame renders its own controls)
+            if (collapse < 0.1f && !uiState.useIFrameFallback) {
                 PlayerControlsOverlay(
                     visible = controlsVisible && !uiState.isTempFastSpeed,
                     uiState = uiState,

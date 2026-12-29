@@ -93,9 +93,13 @@ fun GoogleLoginScreen(
             } else {
                 runCatching { gson.fromJson(raw, String::class.java) }.getOrDefault(raw)
             }
-            val parsed = com.mytube.copy.data.scraper.YouTubeJsonParser
-                .parseAccountProfileFromInitialData(decoded)
-            finalizeWithProfile(parsed.displayName, parsed.avatarUrl)
+            val obj = decoded?.let {
+                runCatching { com.google.gson.JsonParser.parseString(it).asJsonObject }.getOrNull()
+            }
+            val displayName = obj?.get("displayName")?.takeIf { it.isJsonPrimitive }?.asString?.takeIf { it.isNotBlank() }
+                ?: obj?.get("name")?.takeIf { it.isJsonPrimitive }?.asString?.takeIf { it.isNotBlank() }
+            val avatarUrl = obj?.get("avatarUrl")?.takeIf { it.isJsonPrimitive }?.asString?.takeIf { it.isNotBlank() }
+            finalizeWithProfile(displayName, avatarUrl)
         }
     }
 

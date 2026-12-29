@@ -68,6 +68,7 @@ class PlayerViewModel private constructor(
     private var loadJob: Job? = null
     private var progressJob: Job? = null
     private var recoveryJob: Job? = null
+    private var watchdogJob: Job? = null
     private var lastSavedProgressMs = -1L
     private var streamRecoveryAttempts = 0
 
@@ -88,6 +89,7 @@ class PlayerViewModel private constructor(
         }
 
         playerEngine.setListener { event ->
+            if (_uiState.value.useIFrameFallback) return@setListener
             _uiState.update { state ->
                 state.copy(
                     isPlaying = event.isPlaying,
@@ -97,6 +99,9 @@ class PlayerViewModel private constructor(
                     bufferedPositionMs = event.bufferedPositionMs,
                     errorMessage = event.errorMessage
                 )
+            }
+            if (event.isPlaying || event.currentPositionMs > 500L) {
+                watchdogJob?.cancel()
             }
             if (event.isHttp403 || event.isPlaybackError) {
                 recoverExpiredStream(preferMuxedFallback = !event.isHttp403)
@@ -114,6 +119,62 @@ class PlayerViewModel private constructor(
         }
     }
 
+    private fun startPlaybackWatchdog(videoId: String) {
+        watchdogJob?.cancel()
+        watchdogJob = viewModelScope.launch {
+            delay(IFRAME_WATCHDOG_TIMEOUT_MS)
+            val state = _uiState.value
+            if (state.currentVideo?.id == videoId &&
+                !state.useIFrameFallback &&
+                !state.isPlaying &&
+                state.currentPositionMs <= 500L
+            ) {
+                activateIFrameFallback()
+            }
+        }
+    }
+
+    private fun activateIFrameFallback() {
+        watchdogJob?.cancel()
+        progressJob?.cancel()
+        recoveryJob?.cancel()
+        playerEngine.stopAndClear()
+        _uiState.update {
+            it.copy(
+                useIFrameFallback = true,
+                isBuffering = false,
+                errorMessage = null
+            )
+        }
+    }
+
+    fun onIFrameStateChanged(isPlaying: Boolean, isBuffering: Boolean, ended: Boolean) {
+        _uiState.update {
+            it.copy(
+                isPlaying = isPlaying,
+                isBuffering = isBuffering,
+                errorMessage = null
+            )
+        }
+        if (!isPlaying) {
+            persistCurrentProgress(force = true)
+        }
+        if (ended && _uiState.value.autoplayEnabled && _uiState.value.playerState != PlayerState.HIDDEN) {
+            playNext()
+        }
+    }
+
+    fun onIFrameProgressChanged(positionMs: Long) {
+        _uiState.update { it.copy(currentPositionMs = positionMs.coerceAtLeast(0L)) }
+        persistCurrentProgress(force = false)
+    }
+
+    fun onIFrameDurationChanged(durationMs: Long) {
+        if (durationMs > 0L) {
+            _uiState.update { it.copy(durationMs = durationMs) }
+        }
+    }
+
     private fun recoverExpiredStream(preferMuxedFallback: Boolean) {
         val video = _uiState.value.currentVideo ?: return
         val currentStream = _uiState.value.streamData
@@ -121,7 +182,7 @@ class PlayerViewModel private constructor(
             ?: libraryStore.getLastPlaybackPositionMs(video.id)
 
         // Instant fallback: if separate merged video+audio failed due to decoder/codec mismatch,
-        // switch straight to the clean muxed MP4 stream (ProgressiveMediaSource) before re-sniffing.
+        // switch straight to the clean muxed MP4 stream (ProgressiveMediaSource) before falling back.
         val muxedFallback = currentStream?.fallbackMuxedUrl
         if (preferMuxedFallback &&
             !muxedFallback.isNullOrBlank() &&
@@ -141,6 +202,7 @@ class PlayerViewModel private constructor(
                 )
             }
             playerEngine.load(video, fallbackStream, autoPlay = true)
+            startPlaybackWatchdog(video.id)
             if (!video.isLive && resumeMs > 1_000L) {
                 playerEngine.seekTo(resumeMs)
             }
@@ -148,12 +210,8 @@ class PlayerViewModel private constructor(
         }
 
         if (streamRecoveryAttempts >= MAX_STREAM_RECOVERY_ATTEMPTS) {
-            _uiState.update {
-                it.copy(
-                    isBuffering = false,
-                    errorMessage = "Stream unavailable. Tap to retry."
-                )
-            }
+            // Switch seamlessly to official android-youtube-player IFrame fallback instead of stalling.
+            activateIFrameFallback()
             return
         }
         streamRecoveryAttempts++
@@ -163,18 +221,18 @@ class PlayerViewModel private constructor(
             _uiState.update { it.copy(isBuffering = true, errorMessage = "Retrying stream...") }
             try {
                 val freshStream = repository.getStreamData(video.id)
+                if (freshStream.useIFrameFallback) {
+                    activateIFrameFallback()
+                    return@launch
+                }
                 _uiState.update { it.copy(streamData = freshStream, errorMessage = null) }
                 playerEngine.load(video, freshStream, autoPlay = true)
+                startPlaybackWatchdog(video.id)
                 if (!video.isLive && resumeMs > 1_000L) {
                     playerEngine.seekTo(resumeMs)
                 }
-            } catch (t: Throwable) {
-                _uiState.update {
-                    it.copy(
-                        isBuffering = false,
-                        errorMessage = t.message ?: "Failed to refresh stream. Tap to retry."
-                    )
-                }
+            } catch (_: Throwable) {
+                activateIFrameFallback()
             }
         }
     }
@@ -194,6 +252,7 @@ class PlayerViewModel private constructor(
         lastSavedProgressMs = -1L
         streamRecoveryAttempts = 0
         recoveryJob?.cancel()
+        watchdogJob?.cancel()
         val resumeMs = libraryStore.getLastPlaybackPositionMs(video.id)
         libraryStore.recordWatched(video)
 
@@ -213,6 +272,7 @@ class PlayerViewModel private constructor(
                 canPlayPrevious = historyStack.isNotEmpty(),
                 isLoadingMoreRelated = false,
                 canLoadMoreRelated = true,
+                useIFrameFallback = false,
                 errorMessage = null
             )
         }
@@ -220,7 +280,7 @@ class PlayerViewModel private constructor(
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
             try {
-                // Single watch-page load extracts stream URLs + Up Next + comments + channel avatar together.
+                // NewPipeExtractor resolves stream URLs + Up Next + channel avatar together.
                 val stream = repository.getStreamData(video.id)
                 val enrichedVideo = video.copy(
                     channelAvatarUrl = stream.channelAvatarUrl.ifBlank { video.channelAvatarUrl },
@@ -238,19 +298,23 @@ class PlayerViewModel private constructor(
                     )
                 }
 
-                playerEngine.load(enrichedVideo, stream, autoPlay = true)
-                playerEngine.setPlaybackSpeed(_uiState.value.playbackSpeed)
-                playerEngine.setCaptionsEnabled(_uiState.value.captionsEnabled)
-                playerEngine.setMaxVideoHeight(qualityToMaxHeight(_uiState.value.selectedQuality))
+                if (stream.useIFrameFallback) {
+                    activateIFrameFallback()
+                } else {
+                    playerEngine.load(enrichedVideo, stream, autoPlay = true)
+                    playerEngine.setPlaybackSpeed(_uiState.value.playbackSpeed)
+                    playerEngine.setCaptionsEnabled(_uiState.value.captionsEnabled)
+                    playerEngine.setMaxVideoHeight(qualityToMaxHeight(_uiState.value.selectedQuality))
+                    startPlaybackWatchdog(video.id)
 
-                // Resume from Room watch history when saved position is meaningful (>5s and <95%).
-                if (!video.isLive && resumeMs > 5_000L &&
-                    (video.durationMs <= 0L || resumeMs < (video.durationMs * 0.95f).toLong())
-                ) {
-                    playerEngine.seekTo(resumeMs)
+                    // Resume from Room watch history when saved position is meaningful (>5s and <95%).
+                    if (!video.isLive && resumeMs > 5_000L &&
+                        (video.durationMs <= 0L || resumeMs < (video.durationMs * 0.95f).toLong())
+                    ) {
+                        playerEngine.seekTo(resumeMs)
+                    }
                 }
 
-                // Only fetch related/comments separately if the single watch-page load didn't include them.
                 val fallbackRelated: kotlinx.coroutines.Deferred<List<VideoItem>>? =
                     if (stream.relatedVideos.isEmpty()) {
                         async<List<VideoItem>> {
@@ -279,18 +343,17 @@ class PlayerViewModel private constructor(
                         )
                     }
                 }
-            } catch (t: Throwable) {
-                _uiState.update {
-                    it.copy(
-                        isBuffering = false,
-                        errorMessage = t.message ?: "Could not load video stream"
-                    )
-                }
+            } catch (_: Throwable) {
+                activateIFrameFallback()
             }
         }
     }
 
     fun togglePlayPause() {
+        if (_uiState.value.useIFrameFallback) {
+            _uiState.update { it.copy(isPlaying = !it.isPlaying) }
+            return
+        }
         if (_uiState.value.isPlaying) {
             playerEngine.pause()
             persistCurrentProgress(force = true)
@@ -301,7 +364,11 @@ class PlayerViewModel private constructor(
 
     fun pausePlayback() {
         persistCurrentProgress(force = true)
-        playerEngine.pause()
+        if (_uiState.value.useIFrameFallback) {
+            _uiState.update { it.copy(isPlaying = false) }
+        } else {
+            playerEngine.pause()
+        }
     }
 
     fun seekTo(positionMs: Long) {
@@ -438,6 +505,8 @@ class PlayerViewModel private constructor(
         persistCurrentProgress(force = true)
         loadJob?.cancel()
         progressJob?.cancel()
+        recoveryJob?.cancel()
+        watchdogJob?.cancel()
         playerEngine.stopAndClear()
         historyStack.clear()
         _uiState.update {
@@ -547,11 +616,13 @@ class PlayerViewModel private constructor(
         loadJob?.cancel()
         progressJob?.cancel()
         recoveryJob?.cancel()
+        watchdogJob?.cancel()
         playerEngine.release()
         super.onCleared()
     }
 
     companion object {
-        const val MAX_STREAM_RECOVERY_ATTEMPTS = 2
+        const val MAX_STREAM_RECOVERY_ATTEMPTS = 1
+        const val IFRAME_WATCHDOG_TIMEOUT_MS = 4_000L
     }
 }

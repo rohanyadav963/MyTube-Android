@@ -1,11 +1,13 @@
 package com.mytube.copy
 
 import androidx.media3.common.Player
-import com.mytube.copy.data.repository.MockYouTubeRepositoryImpl
+import com.mytube.copy.domain.model.ChannelItem
+import com.mytube.copy.domain.model.CommentItem
 import com.mytube.copy.domain.model.FeedCategory
 import com.mytube.copy.domain.model.PlayerState
 import com.mytube.copy.domain.model.StreamData
 import com.mytube.copy.domain.model.VideoItem
+import com.mytube.copy.domain.repository.YouTubeRepository
 import com.mytube.copy.ui.player.PlaybackEventSnapshot
 import com.mytube.copy.ui.player.PlayerEngine
 import com.mytube.copy.ui.player.PlayerViewModel
@@ -23,15 +25,21 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.Timeout
+import java.util.concurrent.TimeUnit
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PlayerViewModelTest {
 
+    @get:Rule
+    val globalTimeout: Timeout = Timeout(10, TimeUnit.SECONDS)
+
     private val testDispatcher = StandardTestDispatcher()
     private lateinit var fakeEngine: FakePlayerEngine
     private lateinit var libraryStore: UserLibraryStore
-    private lateinit var repository: MockYouTubeRepositoryImpl
+    private lateinit var repository: FakeYouTubeRepository
     private lateinit var viewModel: PlayerViewModel
 
     @Before
@@ -39,7 +47,7 @@ class PlayerViewModelTest {
         Dispatchers.setMain(testDispatcher)
         fakeEngine = FakePlayerEngine()
         libraryStore = UserLibraryStore()
-        repository = MockYouTubeRepositoryImpl()
+        repository = FakeYouTubeRepository()
         viewModel = PlayerViewModel(repository, libraryStore, fakeEngine)
     }
 
@@ -59,9 +67,39 @@ class PlayerViewModelTest {
         assertEquals(PlayerState.EXPANDED, viewModel.uiState.value.playerState)
         assertEquals(video.id, viewModel.uiState.value.currentVideo?.id)
         assertEquals(video.id, fakeEngine.loadedVideo?.id)
+        assertFalse(viewModel.uiState.value.useIFrameFallback)
         assertTrue(libraryStore.state.value.watchHistory.any { it.id == video.id })
         assertTrue(viewModel.uiState.value.relatedVideos.isNotEmpty())
         assertTrue(viewModel.uiState.value.comments.isNotEmpty())
+        viewModel.dismiss()
+    }
+
+    @Test
+    fun `restricted stream signals immediate IFrame fallback`() = runTest(testDispatcher) {
+        repository.forceIFrameFallback = true
+        val video = repository.getHomeFeed(FeedCategory.ALL).first()
+        viewModel.playVideo(video)
+        testDispatcher.scheduler.advanceTimeBy(500)
+        testDispatcher.scheduler.runCurrent()
+
+        assertTrue(viewModel.uiState.value.useIFrameFallback)
+        assertEquals(0, fakeEngine.loadCount)
+        viewModel.dismiss()
+    }
+
+    @Test
+    fun `four second stall watchdog activates IFrame fallback`() = runTest(testDispatcher) {
+        fakeEngine.stayStalledOnLoad = true
+        val video = repository.getHomeFeed(FeedCategory.ALL).first()
+        viewModel.playVideo(video)
+        testDispatcher.scheduler.advanceTimeBy(1_000)
+        testDispatcher.scheduler.runCurrent()
+        assertFalse(viewModel.uiState.value.useIFrameFallback)
+
+        testDispatcher.scheduler.advanceTimeBy(PlayerViewModel.IFRAME_WATCHDOG_TIMEOUT_MS)
+        testDispatcher.scheduler.runCurrent()
+        assertTrue(viewModel.uiState.value.useIFrameFallback)
+        assertTrue(fakeEngine.stopped)
         viewModel.dismiss()
     }
 
@@ -112,13 +150,13 @@ class PlayerViewModelTest {
 
     @Test
     fun `posting comment prepends comment to active thread`() = runTest(testDispatcher) {
-        viewModel.postComment("Awesome Phase 1 build!")
+        viewModel.postComment("Clean v3.1.0 build!")
         advanceUntilIdle()
-        assertEquals("Awesome Phase 1 build!", viewModel.uiState.value.comments.first().text)
+        assertEquals("Clean v3.1.0 build!", viewModel.uiState.value.comments.first().text)
     }
 
     @Test
-    fun `http 403 error triggers automatic stream re-sniff and restores position`() = runTest(testDispatcher) {
+    fun `http 403 error retries once and then falls back to IFrame player`() = runTest(testDispatcher) {
         val video = repository.getHomeFeed(FeedCategory.ALL).first()
         viewModel.playVideo(video)
         testDispatcher.scheduler.advanceTimeBy(1_000)
@@ -132,7 +170,80 @@ class PlayerViewModelTest {
 
         assertEquals(2, fakeEngine.loadCount)
         assertEquals(22_000L, fakeEngine.lastSeekMs)
+
+        // Second 403 seamlessly switches to android-youtube-player IFrame fallback
+        fakeEngine.emitHttp403()
+        testDispatcher.scheduler.runCurrent()
+        assertTrue(viewModel.uiState.value.useIFrameFallback)
         viewModel.dismiss()
+    }
+
+    private class FakeYouTubeRepository : YouTubeRepository {
+        var forceIFrameFallback: Boolean = false
+
+        private val sampleVideos = listOf(
+            VideoItem(
+                id = "dQw4w9WgXcQ",
+                title = "Sample Video 1",
+                thumbnailUrl = "https://i.ytimg.com/vi/dQw4w9WgXcQ/hq720.jpg",
+                duration = "3:33",
+                viewsText = "1.5B views",
+                uploadedAt = "2009",
+                channelId = "ch_1",
+                channelName = "Sample Channel",
+                channelAvatarUrl = "",
+                subscriberCount = "4M subscribers",
+                isLive = false,
+                isShort = false,
+                description = "Description",
+                likeCount = 100L
+            ),
+            VideoItem(
+                id = "kJQP7kiw5Fk",
+                title = "Sample Video 2",
+                thumbnailUrl = "https://i.ytimg.com/vi/kJQP7kiw5Fk/hq720.jpg",
+                duration = "4:41",
+                viewsText = "8.5B views",
+                uploadedAt = "2017",
+                channelId = "ch_2",
+                channelName = "Music Channel",
+                channelAvatarUrl = "",
+                subscriberCount = "30M subscribers",
+                isLive = false,
+                isShort = false,
+                description = "Music description",
+                likeCount = 200L
+            )
+        )
+
+        private val sampleComments = listOf(
+            CommentItem(
+                id = "c1",
+                authorName = "Alice",
+                authorAvatarUrl = "",
+                text = "Great video!",
+                timeAgo = "1 day ago",
+                likeCount = 12,
+                replyCount = 0
+            )
+        )
+
+        override suspend fun getHomeFeed(category: String): List<VideoItem> = sampleVideos
+        override suspend fun searchVideos(query: String): List<VideoItem> = sampleVideos
+        override suspend fun getRelatedVideos(videoId: String): List<VideoItem> =
+            sampleVideos.filterNot { it.id == videoId }
+        override suspend fun getComments(videoId: String): List<CommentItem> = sampleComments
+        override suspend fun getStreamData(videoId: String): StreamData = StreamData(
+            videoId = videoId,
+            videoUrl = "https://example.com/video.mp4",
+            audioUrl = "https://example.com/audio.m4a",
+            qualities = listOf("Auto", "1080p", "720p"),
+            captionsAvailable = true,
+            relatedVideos = sampleVideos.filterNot { it.id == videoId },
+            comments = sampleComments,
+            useIFrameFallback = forceIFrameFallback
+        )
+        override suspend fun getChannels(): List<ChannelItem> = emptyList()
     }
 
     private class FakePlayerEngine : PlayerEngine {
@@ -143,6 +254,7 @@ class PlayerViewModelTest {
         var speed: Float = 1.0f
         var maxHeight: Int? = null
         var stopped: Boolean = false
+        var stayStalledOnLoad: Boolean = false
         private var currentSnap = PlaybackEventSnapshot()
         private var callback: ((PlaybackEventSnapshot) -> Unit)? = null
 
@@ -158,7 +270,11 @@ class PlayerViewModelTest {
             loadedVideo = video
             loadCount++
             stopped = false
-            currentSnap = PlaybackEventSnapshot(isPlaying = autoPlay, durationMs = 60_000L)
+            currentSnap = if (stayStalledOnLoad) {
+                PlaybackEventSnapshot(isPlaying = false, isBuffering = true, durationMs = 0L)
+            } else {
+                PlaybackEventSnapshot(isPlaying = autoPlay, durationMs = 60_000L)
+            }
             callback?.invoke(currentSnap)
         }
 
@@ -179,7 +295,9 @@ class PlayerViewModelTest {
         }
 
         override fun seekBy(deltaMs: Long) {
-            currentSnap = currentSnap.copy(currentPositionMs = (currentSnap.currentPositionMs + deltaMs).coerceAtLeast(0L))
+            currentSnap = currentSnap.copy(
+                currentPositionMs = (currentSnap.currentPositionMs + deltaMs).coerceAtLeast(0L)
+            )
         }
 
         override fun setPlaybackSpeed(speed: Float) {

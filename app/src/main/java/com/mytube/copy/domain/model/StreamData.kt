@@ -11,5 +11,6 @@ data class StreamData(
     val relatedVideos: List<VideoItem> = emptyList(),
     val comments: List<CommentItem> = emptyList(),
     val channelAvatarUrl: String = "",
-    val subscriberCount: String = ""
+    val subscriberCount: String = "",
+    val useIFrameFallback: Boolean = false
 )

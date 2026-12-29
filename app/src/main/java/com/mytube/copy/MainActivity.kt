@@ -46,7 +46,6 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import com.mytube.copy.data.scraper.HeadlessYouTubeEngine
 import com.mytube.copy.domain.model.PlayerState
 import com.mytube.copy.ui.account.AccountBottomSheet
 import com.mytube.copy.ui.account.AccountViewModel
@@ -66,18 +65,15 @@ import com.mytube.copy.ui.theme.MyTubeTheme
 import com.mytube.copy.ui.theme.YtBackground
 import com.mytube.copy.ui.theme.YtSurfaceElevated
 import com.mytube.copy.ui.theme.YtTextPrimary
+import com.mytube.copy.ui.updater.UpdateDialog
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.launch
-import javax.inject.Inject
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
 
     private val playerViewModel: PlayerViewModel by viewModels()
     private val accountViewModel: AccountViewModel by viewModels()
-
-    @Inject
-    lateinit var headlessYouTubeEngine: HeadlessYouTubeEngine
 
     private val pipReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -92,7 +88,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        headlessYouTubeEngine.attachHost(this)
 
         val filter = IntentFilter(PipHelper.ACTION_PIP_CONTROL)
         ContextCompat.registerReceiver(
@@ -143,7 +138,6 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        headlessYouTubeEngine.detachHost(this)
         try {
             unregisterReceiver(pipReceiver)
         } catch (_: IllegalArgumentException) {
@@ -164,9 +158,13 @@ private fun MyTubeAppShell(
     val currentRoute = backStackEntry?.destination?.route
     val playerUiState by playerViewModel.uiState.collectAsStateWithLifecycle()
     val accountPrefs by accountViewModel.preferences.collectAsStateWithLifecycle()
-    val isUpdatingFilters by accountViewModel.isUpdatingFilters.collectAsStateWithLifecycle()
     val cacheSizeBytes by accountViewModel.cacheSizeBytes.collectAsStateWithLifecycle()
     val isClearingCache by accountViewModel.isClearingCache.collectAsStateWithLifecycle()
+    val availableUpdate by accountViewModel.availableUpdate.collectAsStateWithLifecycle()
+    val isCheckingUpdate by accountViewModel.isCheckingUpdate.collectAsStateWithLifecycle()
+    val isDownloadingUpdate by accountViewModel.isDownloadingUpdate.collectAsStateWithLifecycle()
+    val downloadProgress by accountViewModel.downloadProgress.collectAsStateWithLifecycle()
+    val updateError by accountViewModel.updateError.collectAsStateWithLifecycle()
 
     var showAccountSheet by remember { mutableStateOf(false) }
 
@@ -187,10 +185,23 @@ private fun MyTubeAppShell(
         }
     }
 
+    availableUpdate?.let { release ->
+        UpdateDialog(
+            release = release,
+            isDownloading = isDownloadingUpdate,
+            downloadProgress = downloadProgress,
+            errorMessage = updateError,
+            onUpdateNow = {
+                accountViewModel.downloadAndInstallUpdate { msg -> showMessage(msg) }
+            },
+            onDismiss = accountViewModel::dismissUpdateDialog
+        )
+    }
+
     if (showAccountSheet) {
         AccountBottomSheet(
             preferences = accountPrefs,
-            isUpdatingFilters = isUpdatingFilters,
+            isCheckingUpdate = isCheckingUpdate,
             cacheSizeBytes = cacheSizeBytes,
             isClearingCache = isClearingCache,
             onSignInClick = {
@@ -211,19 +222,13 @@ private fun MyTubeAppShell(
                     showMessage("Signed out")
                 }
             },
-            onToggleAdBlock = { enabled ->
-                accountViewModel.setAdBlockEnabled(enabled)
-                showMessage(if (enabled) "MyTube Shields enabled" else "MyTube Shields paused")
-            },
-            onUpdateFiltersClick = {
-                accountViewModel.updateFiltersNow { result ->
-                    showMessage(
-                        if (result.success) {
-                            "Filter lists updated (${result.ruleCount} rules active)"
-                        } else {
-                            result.message
-                        }
-                    )
+            onCheckUpdatesClick = {
+                accountViewModel.checkForUpdates { release ->
+                    if (release == null) {
+                        showMessage("You're on the latest version (v${BuildConfig.VERSION_NAME})")
+                    } else {
+                        showAccountSheet = false
+                    }
                 }
             },
             onClearCacheClick = {

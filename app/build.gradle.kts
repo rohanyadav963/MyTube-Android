@@ -16,8 +16,8 @@ android {
         applicationId = "com.mytube.copy"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "2.0.6"
+        versionCode = 8
+        versionName = "3.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -40,6 +40,7 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+        isCoreLibraryDesugaringEnabled = true
     }
 
     kotlinOptions {
@@ -102,6 +103,10 @@ dependencies {
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.androidx.hilt.work)
     ksp(libs.androidx.hilt.compiler)
+    coreLibraryDesugaring(libs.desugar.jdk.libs)
+    implementation(libs.newpipe.extractor)
+    implementation(libs.android.youtube.player)
+
     implementation(libs.okhttp)
     implementation(libs.gson)
 

@@ -12,15 +12,36 @@ import androidx.media3.ui.PlayerView
 import com.mytube.copy.R
 
 /**
- * Single reusable Media3 PlayerView backed by TextureView so Jetpack Compose can smoothly
- * animate, drag, clip, and transform live video frames (Expanded, Fullscreen, Mini-Player, PiP)
- * without SurfaceView black-screen punching or occlusion.
+ * Unified hybrid video surface:
+ * - Renders Media3 [PlayerView] (`TextureView`) for fast, ad-free native ExoPlayer streams.
+ * - Seamlessly switches to [YouTubeIFrameSurface] (`android-youtube-player`) when
+ *   [useIFrameFallback] is true (restricted music videos or 4-second ExoPlayer stall watchdog).
  */
 @Composable
 fun VideoSurface(
     player: Player?,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    videoId: String? = null,
+    useIFrameFallback: Boolean = false,
+    startPositionMs: Long = 0L,
+    isPlayingRequested: Boolean = true,
+    onIFrameStateChanged: (isPlaying: Boolean, isBuffering: Boolean, ended: Boolean) -> Unit = { _, _, _ -> },
+    onIFrameProgressChanged: (positionMs: Long) -> Unit = {},
+    onIFrameDurationChanged: (durationMs: Long) -> Unit = {}
 ) {
+    if (useIFrameFallback && !videoId.isNullOrBlank()) {
+        YouTubeIFrameSurface(
+            videoId = videoId,
+            startSeconds = (startPositionMs / 1000f).coerceAtLeast(0f),
+            isPlayingRequested = isPlayingRequested,
+            onStateChanged = onIFrameStateChanged,
+            onProgressChanged = onIFrameProgressChanged,
+            onDurationChanged = onIFrameDurationChanged,
+            modifier = modifier
+        )
+        return
+    }
+
     val context = LocalContext.current
     val playerView = remember(context) {
         (LayoutInflater.from(context).inflate(R.layout.mytube_player_view, null, false) as PlayerView)

@@ -3,13 +3,12 @@ package com.mytube.copy.ui.account
 import android.webkit.CookieManager
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.mytube.copy.data.adblock.AdBlockEngine
-import com.mytube.copy.data.adblock.FilterRepository
-import com.mytube.copy.data.adblock.FilterUpdateResult
 import com.mytube.copy.data.cache.CacheCleanupManager
 import com.mytube.copy.data.cache.CacheCleanupReport
 import com.mytube.copy.data.local.preferences.UserPreferences
 import com.mytube.copy.data.local.preferences.UserPreferencesManager
+import com.mytube.copy.data.updater.AppReleaseInfo
+import com.mytube.copy.data.updater.GitHubAppUpdater
 import com.mytube.copy.domain.model.FeedCategory
 import com.mytube.copy.domain.repository.YouTubeRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -17,6 +16,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -24,10 +24,9 @@ import javax.inject.Inject
 @HiltViewModel
 class AccountViewModel @Inject constructor(
     private val preferencesManager: UserPreferencesManager,
-    private val adBlockEngine: AdBlockEngine,
-    private val filterRepository: FilterRepository,
     private val youtubeRepository: YouTubeRepository,
-    private val cacheCleanupManager: CacheCleanupManager
+    private val cacheCleanupManager: CacheCleanupManager,
+    private val appUpdater: GitHubAppUpdater
 ) : ViewModel() {
 
     val preferences: StateFlow<UserPreferences> = preferencesManager.preferencesFlow
@@ -37,17 +36,30 @@ class AccountViewModel @Inject constructor(
             initialValue = UserPreferences()
         )
 
-    private val _isUpdatingFilters = MutableStateFlow(false)
-    val isUpdatingFilters: StateFlow<Boolean> = _isUpdatingFilters.asStateFlow()
-
     private val _cacheSizeBytes = MutableStateFlow(0L)
     val cacheSizeBytes: StateFlow<Long> = _cacheSizeBytes.asStateFlow()
 
     private val _isClearingCache = MutableStateFlow(false)
     val isClearingCache: StateFlow<Boolean> = _isClearingCache.asStateFlow()
 
+    private val _availableUpdate = MutableStateFlow<AppReleaseInfo?>(null)
+    val availableUpdate: StateFlow<AppReleaseInfo?> = _availableUpdate.asStateFlow()
+
+    private val _isCheckingUpdate = MutableStateFlow(false)
+    val isCheckingUpdate: StateFlow<Boolean> = _isCheckingUpdate.asStateFlow()
+
+    private val _isDownloadingUpdate = MutableStateFlow(false)
+    val isDownloadingUpdate: StateFlow<Boolean> = _isDownloadingUpdate.asStateFlow()
+
+    private val _downloadProgress = MutableStateFlow(0)
+    val downloadProgress: StateFlow<Int> = _downloadProgress.asStateFlow()
+
+    private val _updateError = MutableStateFlow<String?>(null)
+    val updateError: StateFlow<String?> = _updateError.asStateFlow()
+
     init {
         refreshCacheSize()
+        checkForUpdatesIfDue()
     }
 
     fun onGoogleLoginConnected(accountName: String? = null, accountAvatarUrl: String? = null) {
@@ -59,7 +71,6 @@ class AccountViewModel @Inject constructor(
                 accountName = accountName?.takeIf { it.isNotBlank() } ?: "Signed In",
                 accountAvatarUrl = accountAvatarUrl?.takeIf { it.isNotBlank() }
             )
-            // Invalidate old guest Room cache and immediately load personalized feeds.
             runCatching { youtubeRepository.clearHomeCache() }
             runCatching { youtubeRepository.refreshHomeFeed(FeedCategory.ALL) }
             runCatching { youtubeRepository.refreshHomeFeed(FeedCategory.SUBSCRIPTIONS) }
@@ -120,23 +131,66 @@ class AccountViewModel @Inject constructor(
         }
     }
 
-    fun setAdBlockEnabled(enabled: Boolean) {
-        adBlockEngine.isEnabled = enabled
+    /**
+     * Silent background update check run at most once every 12 hours on app launch.
+     */
+    fun checkForUpdatesIfDue() {
         viewModelScope.launch {
-            preferencesManager.setAdBlockEnabled(enabled)
+            val lastCheck = runCatching { preferencesManager.preferencesFlow.first().lastUpdateCheckMs }
+                .getOrDefault(0L)
+            val now = System.currentTimeMillis()
+            if (now - lastCheck < GitHubAppUpdater.AUTO_CHECK_INTERVAL_MS) return@launch
+            checkForUpdates(onResult = null)
         }
     }
 
-    fun updateFiltersNow(onResult: (FilterUpdateResult) -> Unit) {
-        if (_isUpdatingFilters.value) return
+    fun checkForUpdates(onResult: ((AppReleaseInfo?) -> Unit)? = null) {
+        if (_isCheckingUpdate.value) return
         viewModelScope.launch {
-            _isUpdatingFilters.value = true
+            _isCheckingUpdate.value = true
+            _updateError.value = null
             try {
-                val result = filterRepository.updateRemoteFilters()
-                onResult(result)
+                val release = appUpdater.checkForUpdate()
+                preferencesManager.setLastUpdateCheckMs(System.currentTimeMillis())
+                _availableUpdate.value = release
+                onResult?.invoke(release)
             } finally {
-                _isUpdatingFilters.value = false
+                _isCheckingUpdate.value = false
             }
+        }
+    }
+
+    fun downloadAndInstallUpdate(onError: (String) -> Unit = {}) {
+        val release = _availableUpdate.value ?: return
+        if (_isDownloadingUpdate.value) return
+        viewModelScope.launch {
+            _isDownloadingUpdate.value = true
+            _downloadProgress.value = 0
+            _updateError.value = null
+            try {
+                val apkFile = appUpdater.downloadApk(release) { pct ->
+                    _downloadProgress.value = pct
+                }
+                val launched = appUpdater.launchApkInstaller(apkFile)
+                if (!launched) {
+                    val msg = "Could not open installer. Check 'Install unknown apps' permission."
+                    _updateError.value = msg
+                    onError(msg)
+                }
+            } catch (t: Throwable) {
+                val msg = t.message ?: "Update download failed."
+                _updateError.value = msg
+                onError(msg)
+            } finally {
+                _isDownloadingUpdate.value = false
+            }
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        if (!_isDownloadingUpdate.value) {
+            _availableUpdate.value = null
+            _updateError.value = null
         }
     }
 

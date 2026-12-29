@@ -4,7 +4,6 @@ import android.content.Context
 import com.mytube.copy.data.local.dao.CachedVideoDao
 import com.mytube.copy.data.local.dao.WatchHistoryDao
 import com.mytube.copy.data.local.preferences.UserPreferencesManager
-import com.mytube.copy.data.scraper.HeadlessYouTubeEngine
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -25,7 +24,6 @@ data class CacheCleanupReport(
  * Enforces strict storage budgets and automatic eviction across:
  * - Coil thumbnail disk cache (max 80 MB LRU, configured in `MyTubeApplication`)
  * - ExoPlayer buffer/temp storage (max 100 MB cap; memory streaming buffers by default)
- * - Headless WebView HTTP/GPU disk cache (cleared once every 24h when idle — NEVER clears cookies!)
  * - Room `cached_videos` (latest 100 rows) and `watch_history` (latest 200 rows)
  * - Temp files inside `cacheDir` older than 24 hours
  */
@@ -44,15 +42,14 @@ class CacheCleanupManager internal constructor(
         @ApplicationContext context: Context,
         cachedVideoDao: CachedVideoDao,
         watchHistoryDao: WatchHistoryDao,
-        preferencesManager: UserPreferencesManager,
-        headlessYouTubeEngine: HeadlessYouTubeEngine
+        preferencesManager: UserPreferencesManager
     ) : this(
         cacheDir = context.cacheDir,
         cachedVideoDao = cachedVideoDao,
         watchHistoryDao = watchHistoryDao,
         getLastCleanupMs = { preferencesManager.preferencesFlow.first().lastCacheCleanupMs },
         saveLastCleanupMs = { ts -> preferencesManager.setLastCacheCleanupMs(ts) },
-        clearWebViewCacheSafely = { idle -> headlessYouTubeEngine.clearDiskCacheSafely(idle) }
+        clearWebViewCacheSafely = { false }
     )
 
     suspend fun calculateCacheSizeBytes(): Long = withContext(Dispatchers.IO) {

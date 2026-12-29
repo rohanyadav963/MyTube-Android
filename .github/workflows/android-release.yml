@@ -76,8 +76,8 @@ jobs:
             - **Min SDK:** 26 (Android 8.0+) • **Target SDK:** 35 (Android 15)
 
             ### Quick Testing Checklist
-            - Home feed instant cold-start from Room cache + live refresh
-            - Search results via shielded headless WebView engine
-            - Google account login sync (`Account & Settings` → **Sign in with Google**)
-            - Ad-free native Media3 playback with DASH audio/video merging & 403 auto-recovery
+            - Fast native Home, Category & Search feeds powered by **NewPipeExtractor** with infinite pagination
+            - Hybrid ad-free playback: **Media3 ExoPlayer** (`MergingMediaSource` + `TextureView`) with automatic **4s `android-youtube-player` IFrame fallback**
+            - One-click **In-App GitHub Auto-Updater** (`Account & Settings` → **Check Updates**)
+            - Google account login sync & automatic Room / Coil / media cache caps
             - Draggable Mini-player & System Picture-in-Picture (PiP)

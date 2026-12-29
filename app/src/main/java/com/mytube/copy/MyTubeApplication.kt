@@ -11,15 +11,16 @@ import coil3.disk.DiskCache
 import coil3.disk.directory
 import coil3.memory.MemoryCache
 import coil3.request.crossfade
-import com.mytube.copy.data.adblock.FilterListUpdateWorker
-import com.mytube.copy.data.adblock.FilterRepository
 import com.mytube.copy.data.cache.CacheCleanupManager
 import com.mytube.copy.data.cache.CacheCleanupWorker
+import com.mytube.copy.data.newpipe.OkHttpDownloaderImpl
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import org.schabi.newpipe.extractor.NewPipe
 import java.io.File
 import javax.inject.Inject
 
@@ -30,7 +31,7 @@ class MyTubeApplication : Application(), SingletonImageLoader.Factory, Configura
     lateinit var workerFactory: HiltWorkerFactory
 
     @Inject
-    lateinit var filterRepository: FilterRepository
+    lateinit var okHttpClient: OkHttpClient
 
     @Inject
     lateinit var cacheCleanupManager: CacheCleanupManager
@@ -45,13 +46,10 @@ class MyTubeApplication : Application(), SingletonImageLoader.Factory, Configura
     override fun onCreate() {
         super.onCreate()
         installCrashLogger()
-        // Hydrate ad-block filters and run non-blocking cache maintenance off the main thread.
+        // Initialize NewPipeExtractor once using our shared OkHttp client.
+        NewPipe.init(OkHttpDownloaderImpl(okHttpClient))
+        // Run non-blocking cache maintenance off the main thread.
         appScope.launch {
-            filterRepository.loadInitialFilters()
-            FilterListUpdateWorker.schedulePeriodicAndInitialSync(
-                context = this@MyTubeApplication,
-                needsInitialSync = !filterRepository.hasDownloadedRemoteList()
-            )
             runCatching { cacheCleanupManager.runScheduledCleanup() }
             runCatching { CacheCleanupWorker.scheduleDaily(this@MyTubeApplication) }
         }
@@ -65,7 +63,6 @@ class MyTubeApplication : Application(), SingletonImageLoader.Factory, Configura
                 val logDir = File(filesDir, "logs").apply { mkdirs() }
                 val crashFile = File(logDir, "last_crash.log")
                 val entry = "${System.currentTimeMillis()} [${thread.name}] ${Log.getStackTraceString(throwable)}\n"
-                // Keep crash log bounded (< 64 KB).
                 crashFile.writeText(entry.take(64 * 1024))
             }
             defaultHandler?.uncaughtException(thread, throwable)
