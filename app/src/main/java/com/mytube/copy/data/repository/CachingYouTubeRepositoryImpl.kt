@@ -109,6 +109,10 @@ class CachingYouTubeRepositoryImpl @Inject constructor(
         return remoteRepository.getRelatedVideos(videoId)
     }
 
+    override suspend fun loadMoreRelatedVideos(videoId: String): List<VideoItem> {
+        return remoteRepository.loadMoreRelatedVideos(videoId)
+    }
+
     override suspend fun getComments(videoId: String): List<CommentItem> {
         return remoteRepository.getComments(videoId)
     }

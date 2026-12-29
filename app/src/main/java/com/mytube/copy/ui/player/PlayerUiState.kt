@@ -24,6 +24,8 @@ data class PlayerUiState(
     val isTempFastSpeed: Boolean = false,
     val isFullscreen: Boolean = false,
     val canPlayPrevious: Boolean = false,
+    val isLoadingMoreRelated: Boolean = false,
+    val canLoadMoreRelated: Boolean = true,
     val errorMessage: String? = null
 ) {
     val effectiveSpeed: Float get() = if (isTempFastSpeed) 2.0f else playbackSpeed

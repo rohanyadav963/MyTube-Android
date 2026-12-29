@@ -297,7 +297,10 @@ fun PlayerOverlay(
                     onHideVideo = { id ->
                         viewModel.hideVideo(id)
                         onShowMessage("Video hidden")
-                    }
+                    },
+                    isLoadingMoreRelated = uiState.isLoadingMoreRelated,
+                    canLoadMoreRelated = uiState.canLoadMoreRelated,
+                    onLoadMoreRelated = viewModel::loadMoreRelatedVideos
                 )
             }
         }

@@ -1,6 +1,7 @@
 package com.mytube.copy.data.repository
 
 import com.mytube.copy.data.scraper.HeadlessYouTubeEngine
+import com.mytube.copy.data.scraper.InnertubeFeedClient
 import com.mytube.copy.data.scraper.InnertubeNextResolver
 import com.mytube.copy.data.scraper.InnertubeStreamResolver
 import com.mytube.copy.data.scraper.YouTubeJsonParser
@@ -20,16 +21,18 @@ import javax.inject.Singleton
 
 /**
  * Live YouTube repository combining:
- * 1. Direct PO-Token-free Innertube API resolvers ([InnertubeStreamResolver] + [InnertubeNextResolver])
- *    for fast, ad-free, 403-free playback and 15+ real "Up next" related videos.
- * 2. Shielded [HeadlessYouTubeEngine] fallback for feeds, search, infinite scroll pagination,
- *    and cookie-authenticated fallback when Innertube requires session sign-in.
+ * 1. Direct PO-Token-free Innertube API resolvers ([InnertubeStreamResolver], [InnertubeNextResolver],
+ *    and [InnertubeFeedClient]) for un-throttled `IOS` HLS playback and true unlimited
+ *    `continuation` token pagination across Home, Search, and Watch "Up next".
+ * 2. Shielded [HeadlessYouTubeEngine] fallback for cookie-authenticated personalized feeds
+ *    or session-gated videos.
  */
 @Singleton
 class RealYouTubeRepositoryImpl @Inject constructor(
     private val headlessEngine: HeadlessYouTubeEngine,
     private val innertubeStreamResolver: InnertubeStreamResolver,
-    private val innertubeNextResolver: InnertubeNextResolver
+    private val innertubeNextResolver: InnertubeNextResolver,
+    private val innertubeFeedClient: InnertubeFeedClient
 ) : YouTubeRepository {
 
     private val watchPageJsonCache = ConcurrentHashMap<String, String>()
@@ -38,6 +41,11 @@ class RealYouTubeRepositoryImpl @Inject constructor(
     private val discoveredChannels = ConcurrentHashMap<String, ChannelItem>()
     private val seenHomeIds = ConcurrentHashMap<String, MutableSet<String>>()
     private val seenSearchIds = ConcurrentHashMap<String, MutableSet<String>>()
+    private val seenRelatedIds = ConcurrentHashMap<String, MutableSet<String>>()
+
+    private val homeContinuationTokens = ConcurrentHashMap<String, String>()
+    private val searchContinuationTokens = ConcurrentHashMap<String, String>()
+    private val relatedContinuationTokens = ConcurrentHashMap<String, String>()
 
     @Volatile
     private var lastHomeCategory: String? = null
@@ -52,6 +60,24 @@ class RealYouTubeRepositoryImpl @Inject constructor(
     private var lastSearchUrl: String? = null
 
     override suspend fun getHomeFeed(category: String): List<VideoItem> {
+        homeContinuationTokens.remove(category)
+
+        // Primary fast path: direct Innertube /browse or discovery /search WITH continuation token
+        if (category != FeedCategory.SUBSCRIPTIONS) {
+            val paged = innertubeFeedClient.browseHome(category)
+            if (paged != null && paged.videos.isNotEmpty()) {
+                paged.continuationToken?.takeIf { it.isNotBlank() }?.let {
+                    homeContinuationTokens[category] = it
+                }
+                lastHomeCategory = category
+                lastHomeUrl = "https://m.youtube.com/"
+                seenHomeIds[category] = paged.videos.mapTo(ConcurrentHashMap.newKeySet()) { it.id }
+                recordChannels(paged.videos)
+                return paged.videos
+            }
+        }
+
+        // Secondary fallback: shielded headless WebView (used for cookie-authenticated Subscriptions or fallback)
         val targetUrl = when (category) {
             FeedCategory.ALL, FeedCategory.RECENTLY_UPLOADED -> "https://m.youtube.com/"
             FeedCategory.SUBSCRIPTIONS -> "https://m.youtube.com/feed/subscriptions"
@@ -60,10 +86,9 @@ class RealYouTubeRepositoryImpl @Inject constructor(
         }
 
         var usedUrl = targetUrl
-        var items = extractVideosFrom(targetUrl, category, sleepAfter = false)
+        var page = headlessEngine.extractPageData(targetUrl, sleepAfter = false)
+        var items = parseFromPage(page, category)
 
-        // Signed-out m.youtube.com/ renders feedNudgeRenderer with zero videos.
-        // Fall back to a live discovery query so fresh cold starts always show real videos.
         if (items.isEmpty() && (category == FeedCategory.ALL || category == FeedCategory.RECENTLY_UPLOADED)) {
             val discoveryQuery = if (category == FeedCategory.RECENTLY_UPLOADED) {
                 "new+videos+today+tech+music"
@@ -71,9 +96,13 @@ class RealYouTubeRepositoryImpl @Inject constructor(
                 "popular+videos+music+tech+gaming"
             }
             usedUrl = "https://m.youtube.com/results?search_query=$discoveryQuery"
-            items = extractVideosFrom(usedUrl, category, sleepAfter = false)
+            page = headlessEngine.extractPageData(usedUrl, sleepAfter = false)
+            items = parseFromPage(page, category)
         }
 
+        YouTubeJsonParser.extractContinuationToken(page.initialDataJson)?.let {
+            homeContinuationTokens[category] = it
+        }
         lastHomeCategory = category
         lastHomeUrl = usedUrl
         seenHomeIds[category] = items.mapTo(ConcurrentHashMap.newKeySet()) { it.id }
@@ -82,6 +111,25 @@ class RealYouTubeRepositoryImpl @Inject constructor(
     }
 
     override suspend fun loadMoreHomeFeed(category: String): List<VideoItem> {
+        val token = homeContinuationTokens[category]
+        if (!token.isNullOrBlank()) {
+            val paged = innertubeFeedClient.browseContinuation(token, category)
+            if (paged != null) {
+                if (!paged.continuationToken.isNullOrBlank()) {
+                    homeContinuationTokens[category] = paged.continuationToken
+                } else {
+                    homeContinuationTokens.remove(category)
+                }
+                val seen = seenHomeIds.getOrPut(category) { ConcurrentHashMap.newKeySet() }
+                val freshUnique = paged.videos.filter { seen.add(it.id) }
+                if (freshUnique.isNotEmpty()) {
+                    recordChannels(freshUnique)
+                    return freshUnique
+                }
+            }
+        }
+
+        // Secondary fallback: scroll hidden WebView if continuation token unavailable
         val activeUrl = if (lastHomeCategory == category) lastHomeUrl else null
         val page = headlessEngine.scrollAndExtractMore(
             expectedUrlPrefix = activeUrl ?: "https://m.youtube.com/",
@@ -97,8 +145,27 @@ class RealYouTubeRepositoryImpl @Inject constructor(
     override suspend fun searchVideos(query: String): List<VideoItem> {
         val clean = query.trim()
         if (clean.isEmpty()) return emptyList()
+        searchContinuationTokens.remove(clean)
+
+        // Primary fast path: direct Innertube /search WITH continuation token
+        val paged = innertubeFeedClient.search(clean)
+        if (paged != null && paged.videos.isNotEmpty()) {
+            paged.continuationToken?.takeIf { it.isNotBlank() }?.let {
+                searchContinuationTokens[clean] = it
+            }
+            lastSearchQuery = clean
+            lastSearchUrl = "https://m.youtube.com/results?search_query=${encodeQuery(clean)}"
+            seenSearchIds[clean] = paged.videos.mapTo(ConcurrentHashMap.newKeySet()) { it.id }
+            recordChannels(paged.videos)
+            return paged.videos
+        }
+
         val url = "https://m.youtube.com/results?search_query=${encodeQuery(clean)}"
-        val items = extractVideosFrom(url, FeedCategory.ALL, sleepAfter = false)
+        val page = headlessEngine.extractPageData(url, sleepAfter = false)
+        val items = parseFromPage(page, FeedCategory.ALL)
+        YouTubeJsonParser.extractContinuationToken(page.initialDataJson)?.let {
+            searchContinuationTokens[clean] = it
+        }
         lastSearchQuery = clean
         lastSearchUrl = url
         seenSearchIds[clean] = items.mapTo(ConcurrentHashMap.newKeySet()) { it.id }
@@ -109,6 +176,25 @@ class RealYouTubeRepositoryImpl @Inject constructor(
     override suspend fun loadMoreSearchResults(query: String): List<VideoItem> {
         val key = query.trim().ifBlank { lastSearchQuery.orEmpty() }
         if (key.isBlank()) return emptyList()
+
+        val token = searchContinuationTokens[key]
+        if (!token.isNullOrBlank()) {
+            val paged = innertubeFeedClient.searchContinuation(token)
+            if (paged != null) {
+                if (!paged.continuationToken.isNullOrBlank()) {
+                    searchContinuationTokens[key] = paged.continuationToken
+                } else {
+                    searchContinuationTokens.remove(key)
+                }
+                val seen = seenSearchIds.getOrPut(key) { ConcurrentHashMap.newKeySet() }
+                val freshUnique = paged.videos.filter { seen.add(it.id) }
+                if (freshUnique.isNotEmpty()) {
+                    recordChannels(freshUnique)
+                    return freshUnique
+                }
+            }
+        }
+
         val expectedPrefix = if (lastSearchQuery == key) lastSearchUrl else "https://m.youtube.com/results"
         val page = headlessEngine.scrollAndExtractMore(
             expectedUrlPrefix = expectedPrefix,
@@ -125,18 +211,47 @@ class RealYouTubeRepositoryImpl @Inject constructor(
         relatedCache[videoId]?.takeIf { it.isNotEmpty() }?.let { return it }
         val next = innertubeNextResolver.fetchNext(videoId)
         if (next != null && next.relatedVideos.isNotEmpty()) {
+            next.continuationToken?.takeIf { it.isNotBlank() }?.let {
+                relatedContinuationTokens[videoId] = it
+            }
+            seenRelatedIds[videoId] = next.relatedVideos.mapTo(ConcurrentHashMap.newKeySet()) { it.id }
             relatedCache[videoId] = next.relatedVideos
             if (next.comments.isNotEmpty()) commentsCache[videoId] = next.comments
             recordChannels(next.relatedVideos)
             return next.relatedVideos
         }
         val json = loadWatchPageJson(videoId) ?: return emptyList()
+        YouTubeJsonParser.extractRelatedContinuationToken(json)?.let {
+            relatedContinuationTokens[videoId] = it
+        }
         return YouTubeJsonParser.parseVideosFromInitialData(json, FeedCategory.ALL)
             .filter { it.id != videoId }
             .also {
-                if (it.isNotEmpty()) relatedCache[videoId] = it
+                if (it.isNotEmpty()) {
+                    seenRelatedIds[videoId] = it.mapTo(ConcurrentHashMap.newKeySet()) { v -> v.id }
+                    relatedCache[videoId] = it
+                }
                 recordChannels(it)
             }
+    }
+
+    override suspend fun loadMoreRelatedVideos(videoId: String): List<VideoItem> {
+        val token = relatedContinuationTokens[videoId] ?: return emptyList()
+        val next = innertubeNextResolver.fetchMoreRelated(videoId, token) ?: return emptyList()
+        if (!next.continuationToken.isNullOrBlank()) {
+            relatedContinuationTokens[videoId] = next.continuationToken
+        } else {
+            relatedContinuationTokens.remove(videoId)
+        }
+        val seen = seenRelatedIds.getOrPut(videoId) { ConcurrentHashMap.newKeySet() }
+        seen.add(videoId)
+        val freshUnique = next.relatedVideos.filter { seen.add(it.id) }
+        if (freshUnique.isNotEmpty()) {
+            val merged = (relatedCache[videoId].orEmpty() + freshUnique).distinctBy { it.id }
+            relatedCache[videoId] = merged
+            recordChannels(freshUnique)
+        }
+        return freshUnique
     }
 
     override suspend fun getComments(videoId: String): List<CommentItem> {
@@ -147,7 +262,7 @@ class RealYouTubeRepositoryImpl @Inject constructor(
     }
 
     override suspend fun getStreamData(videoId: String): StreamData {
-        // Primary fast path: direct PO-Token-free Innertube player + /next concurrently (zero 4s 403 cutoff!)
+        // Primary fast path: un-throttled IOS HLS /player + /next concurrently
         val (innertubeStream, innertubeNext) = coroutineScope {
             val streamDef = async { innertubeStreamResolver.resolveStream(videoId) }
             val nextDef = async { innertubeNextResolver.fetchNext(videoId) }
@@ -155,7 +270,11 @@ class RealYouTubeRepositoryImpl @Inject constructor(
         }
 
         if (innertubeNext != null) {
+            if (!innertubeNext.continuationToken.isNullOrBlank()) {
+                relatedContinuationTokens[videoId] = innertubeNext.continuationToken
+            }
             if (innertubeNext.relatedVideos.isNotEmpty()) {
+                seenRelatedIds[videoId] = innertubeNext.relatedVideos.mapTo(ConcurrentHashMap.newKeySet()) { it.id }
                 relatedCache[videoId] = innertubeNext.relatedVideos
                 recordChannels(innertubeNext.relatedVideos)
             }
@@ -232,12 +351,10 @@ class RealYouTubeRepositoryImpl @Inject constructor(
         return map.values.toList()
     }
 
-    private suspend fun extractVideosFrom(
-        url: String,
-        category: String,
-        sleepAfter: Boolean
+    private fun parseFromPage(
+        page: com.mytube.copy.data.scraper.ExtractedPageData,
+        category: String
     ): List<VideoItem> {
-        val page = headlessEngine.extractPageData(url, sleepAfter = sleepAfter)
         val primary = YouTubeJsonParser.parseVideosFromInitialData(page.initialDataJson, category)
         return if (primary.isNotEmpty()) {
             primary

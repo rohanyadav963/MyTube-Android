@@ -227,7 +227,7 @@ fun SearchScreen(
                 androidx.compose.runtime.derivedStateOf {
                     val total = resultsListState.layoutInfo.totalItemsCount
                     val lastVisible = resultsListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                    total > 4 && lastVisible >= total - 4
+                    total > 3 && lastVisible >= total - 3
                 }
             }
             LaunchedEffect(shouldLoadMore.value, uiState.results.size) {

@@ -46,6 +46,113 @@ object YouTubeJsonParser {
         }
     }
 
+    /**
+     * Extracts the first valid pagination continuation token (`continuationCommand.token`
+     * or `nextContinuationData.continuation`) from `/browse`, `/search`, or `ytInitialData`.
+     */
+    fun extractContinuationToken(jsonText: String?): String? {
+        if (jsonText.isNullOrBlank()) return null
+        val root = runCatching { JsonParser.parseString(jsonText) }.getOrNull() ?: return null
+        return findFirstContinuationToken(root, depth = 0)
+    }
+
+    /**
+     * Extracts the "Up next" continuation token specifically from `secondaryResults`
+     * inside `/youtubei/v1/next` (falling back to any token inside `onResponseReceivedEndpoints`
+     * for continuation pages) so we never grab the shorter comments continuation token.
+     */
+    fun extractRelatedContinuationToken(jsonText: String?): String? {
+        if (jsonText.isNullOrBlank()) return null
+        val root = runCatching { JsonParser.parseString(jsonText) }.getOrNull() ?: return null
+
+        // First look strictly inside secondaryResults (initial /next response)
+        val secondary = findObjectByKey(root, "secondaryResults", depth = 0)
+        if (secondary != null) {
+            val token = findFirstContinuationToken(secondary, depth = 0)
+            if (!token.isNullOrBlank()) return token
+        }
+
+        // For continuation pages (onResponseReceivedEndpoints -> appendContinuationItemsAction),
+        // pick the longest continuation token (related-video tokens are ~1-3 KB vs ~80 chars for comments).
+        val allTokens = ArrayList<String>()
+        collectAllContinuationTokens(root, allTokens, depth = 0)
+        return allTokens.maxByOrNull { it.length }
+    }
+
+    private fun findObjectByKey(el: JsonElement?, key: String, depth: Int): JsonElement? {
+        if (el == null || depth > 18) return null
+        when {
+            el.isJsonObject -> {
+                val obj = el.asJsonObject
+                if (obj.has(key)) return obj.get(key)
+                for ((_, v) in obj.entrySet()) {
+                    val found = findObjectByKey(v, key, depth + 1)
+                    if (found != null) return found
+                }
+            }
+            el.isJsonArray -> {
+                for (child in el.asJsonArray) {
+                    val found = findObjectByKey(child, key, depth + 1)
+                    if (found != null) return found
+                }
+            }
+        }
+        return null
+    }
+
+    private fun findFirstContinuationToken(el: JsonElement?, depth: Int): String? {
+        if (el == null || depth > 28) return null
+        when {
+            el.isJsonObject -> {
+                val obj = el.asJsonObject
+                obj.getAsJsonObjectOrNull("continuationCommand")
+                    ?.getStringOrNull("token")
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { return it }
+                obj.getAsJsonObjectOrNull("nextContinuationData")
+                    ?.getStringOrNull("continuation")
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { return it }
+                for ((_, v) in obj.entrySet()) {
+                    val found = findFirstContinuationToken(v, depth + 1)
+                    if (found != null) return found
+                }
+            }
+            el.isJsonArray -> {
+                for (child in el.asJsonArray) {
+                    val found = findFirstContinuationToken(child, depth + 1)
+                    if (found != null) return found
+                }
+            }
+        }
+        return null
+    }
+
+    private fun collectAllContinuationTokens(el: JsonElement?, out: MutableList<String>, depth: Int) {
+        if (el == null || depth > 28 || out.size >= 20) return
+        when {
+            el.isJsonObject -> {
+                val obj = el.asJsonObject
+                obj.getAsJsonObjectOrNull("continuationCommand")
+                    ?.getStringOrNull("token")
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { out.add(it) }
+                obj.getAsJsonObjectOrNull("nextContinuationData")
+                    ?.getStringOrNull("continuation")
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { out.add(it) }
+                for ((_, v) in obj.entrySet()) {
+                    collectAllContinuationTokens(v, out, depth + 1)
+                }
+            }
+            el.isJsonArray -> {
+                for (child in el.asJsonArray) {
+                    collectAllContinuationTokens(child, out, depth + 1)
+                }
+            }
+        }
+    }
+
     data class ChannelOwnerMeta(
         val avatarUrl: String = "",
         val subscriberCount: String = ""

@@ -194,4 +194,154 @@ class InnertubeResolversTest {
         assertTrue(tvJson.contains("\"clientName\":\"TVHTML5_SIMPLY_EMBEDDED_PLAYER\""))
         assertTrue(tvJson.contains("\"embedUrl\":\"https://www.youtube.com\""))
     }
+
+    @Test
+    fun `DEFAULT_CLIENTS prioritizes un-throttled IOS HLS client first`() {
+        assertEquals("IOS", InnertubeStreamResolver.DEFAULT_CLIENTS.first().name)
+        assertTrue(InnertubeStreamResolver.DEFAULT_CLIENTS.first().preferHls)
+        assertEquals("ANDROID_VR", InnertubeStreamResolver.DEFAULT_CLIENTS[1].name)
+        assertEquals("TVHTML5_SIMPLY_EMBEDDED_PLAYER", InnertubeStreamResolver.DEFAULT_CLIENTS.last().name)
+    }
+
+    @Test
+    fun `extractContinuationToken and extractRelatedContinuationToken skip shorter comments token`() {
+        val searchJson = """
+            {
+              "contents": {
+                "twoColumnSearchResultsRenderer": {
+                  "primaryContents": {
+                    "sectionListRenderer": {
+                      "contents": [
+                        {
+                          "continuationItemRenderer": {
+                            "continuationEndpoint": {
+                              "continuationCommand": {
+                                "token": "SEARCH_NEXT_TOKEN_ABC123"
+                              }
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+        """.trimIndent()
+        assertEquals(
+            "SEARCH_NEXT_TOKEN_ABC123",
+            com.mytube.copy.data.scraper.YouTubeJsonParser.extractContinuationToken(searchJson)
+        )
+
+        val nextJson = """
+            {
+              "contents": {
+                "twoColumnWatchNextResults": {
+                  "results": {
+                    "results": {
+                      "contents": [
+                        {
+                          "continuationItemRenderer": {
+                            "continuationEndpoint": {
+                              "continuationCommand": { "token": "SHORT_COMMENTS_TOKEN" }
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  "secondaryResults": {
+                    "secondaryResults": {
+                      "results": [
+                        {
+                          "continuationItemRenderer": {
+                            "continuationEndpoint": {
+                              "continuationCommand": { "token": "RELATED_UP_NEXT_TOKEN_XYZ_999" }
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+        """.trimIndent()
+        assertEquals(
+            "RELATED_UP_NEXT_TOKEN_XYZ_999",
+            com.mytube.copy.data.scraper.YouTubeJsonParser.extractRelatedContinuationToken(nextJson)
+        )
+
+        val contPageJson = """
+            {
+              "onResponseReceivedEndpoints": [
+                {
+                  "appendContinuationItemsAction": {
+                    "continuationItems": [
+                      {
+                        "continuationItemRenderer": {
+                          "continuationEndpoint": {
+                            "continuationCommand": { "token": "SHORT_TOKEN" }
+                          }
+                        }
+                      },
+                      {
+                        "continuationItemRenderer": {
+                          "continuationEndpoint": {
+                            "continuationCommand": { "token": "MUCH_LONGER_RELATED_CONTINUATION_TOKEN_PAGE_3_0123456789" }
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+        assertEquals(
+            "MUCH_LONGER_RELATED_CONTINUATION_TOKEN_PAGE_3_0123456789",
+            com.mytube.copy.data.scraper.YouTubeJsonParser.extractRelatedContinuationToken(contPageJson)
+        )
+    }
+
+    @Test
+    fun `InnertubeFeedClient parses paged videos and continuation token`() {
+        val feedClient = com.mytube.copy.data.scraper.InnertubeFeedClient(OkHttpClient(), BraveStyleAdBlockEngine())
+        val raw = """
+            {
+              "contents": {
+                "sectionListRenderer": {
+                  "contents": [
+                    {
+                      "itemSectionRenderer": {
+                        "contents": [
+                          {
+                            "videoRenderer": {
+                              "videoId": "abc12345678",
+                              "title": { "runs": [{ "text": "Lofi Chill Mix" }] },
+                              "lengthText": { "simpleText": "1:02:00" },
+                              "longBylineText": { "runs": [{ "text": "Chill Beats" }] }
+                            }
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "continuationItemRenderer": {
+                        "continuationEndpoint": {
+                          "continuationCommand": { "token": "FEED_CONT_TOKEN_PAGE_2" }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+
+        val paged = feedClient.parsePagedVideosResponse(raw, "All")
+        assertEquals(1, paged.videos.size)
+        assertEquals("abc12345678", paged.videos.first().id)
+        assertEquals("FEED_CONT_TOKEN_PAGE_2", paged.continuationToken)
+    }
 }

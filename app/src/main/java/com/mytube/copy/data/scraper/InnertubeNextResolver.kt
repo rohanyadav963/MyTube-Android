@@ -19,13 +19,14 @@ data class InnertubeNextResult(
     val relatedVideos: List<VideoItem> = emptyList(),
     val comments: List<CommentItem> = emptyList(),
     val channelAvatarUrl: String = "",
-    val subscriberCount: String = ""
+    val subscriberCount: String = "",
+    val continuationToken: String? = null
 )
 
 /**
  * Direct Innertube `/youtubei/v1/next` resolver fetching 15+ real "Up next" related videos
- * (including YouTube's 2026 `lockupViewModel` schema), watch owner avatar/subscriber count,
- * and inline comments without waiting for headless WebView scraping.
+ * (supporting both 2026 `lockupViewModel` and legacy `compactVideoRenderer`/`videoWithContextRenderer`),
+ * watch owner avatar/subscriber count, inline comments, and `continuationToken` for infinite scroll.
  */
 @Singleton
 class InnertubeNextResolver @Inject constructor(
@@ -36,28 +37,32 @@ class InnertubeNextResolver @Inject constructor(
     suspend fun fetchNext(videoId: String): InnertubeNextResult? = withContext(Dispatchers.IO) {
         if (videoId.isBlank()) return@withContext null
 
-        // Respect Brave-style adblock engine on metadata calls while never blocking YouTube API.
         val blockDecision = adBlockEngine.shouldBlockRequest(NEXT_ENDPOINT, "https://www.youtube.com/", "xhr")
         if (blockDecision.shouldBlock) return@withContext null
 
         val payload = JsonObject().apply {
-            add(
-                "context",
-                JsonObject().apply {
-                    add(
-                        "client",
-                        JsonObject().apply {
-                            addProperty("clientName", "WEB")
-                            addProperty("clientVersion", WEB_CLIENT_VERSION)
-                            addProperty("hl", "en")
-                            addProperty("gl", "IN")
-                        }
-                    )
-                }
-            )
+            add("context", buildWebContext())
             addProperty("videoId", videoId)
         }.toString()
 
+        executeNext(videoId, payload)
+    }
+
+    suspend fun fetchMoreRelated(videoId: String, continuationToken: String): InnertubeNextResult? =
+        withContext(Dispatchers.IO) {
+            if (continuationToken.isBlank()) return@withContext null
+            val blockDecision = adBlockEngine.shouldBlockRequest(NEXT_ENDPOINT, "https://www.youtube.com/", "xhr")
+            if (blockDecision.shouldBlock) return@withContext null
+
+            val payload = JsonObject().apply {
+                add("context", buildWebContext())
+                addProperty("continuation", continuationToken)
+            }.toString()
+
+            executeNext(videoId, payload)
+        }
+
+    private fun executeNext(videoId: String, payload: String): InnertubeNextResult? {
         val request = Request.Builder()
             .url(NEXT_ENDPOINT)
             .header("User-Agent", WEB_USER_AGENT)
@@ -70,7 +75,7 @@ class InnertubeNextResolver @Inject constructor(
             .readTimeout(12, TimeUnit.SECONDS)
             .build()
 
-        runCatching {
+        return runCatching {
             clientWithTimeout.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return@use null
                 val raw = response.body?.string().orEmpty()
@@ -85,11 +90,25 @@ class InnertubeNextResolver @Inject constructor(
             .filter { it.id != videoId }
         val comments = YouTubeJsonParser.parseCommentsFromInitialData(rawJson)
         val owner = YouTubeJsonParser.parseWatchOwnerFromInitialData(rawJson)
+        val continuation = YouTubeJsonParser.extractRelatedContinuationToken(rawJson)
         return InnertubeNextResult(
             relatedVideos = related,
             comments = comments,
             channelAvatarUrl = owner.avatarUrl,
-            subscriberCount = owner.subscriberCount
+            subscriberCount = owner.subscriberCount,
+            continuationToken = continuation
+        )
+    }
+
+    private fun buildWebContext(): JsonObject = JsonObject().apply {
+        add(
+            "client",
+            JsonObject().apply {
+                addProperty("clientName", "WEB")
+                addProperty("clientVersion", WEB_CLIENT_VERSION)
+                addProperty("hl", "en")
+                addProperty("gl", "IN")
+            }
         )
     }
 

@@ -158,7 +158,15 @@ class Media3PlayerEngine(
                     streamData.videoUrl.contains("manifest/hls", ignoreCase = true)
                 val isDash = streamData.videoUrl.contains(".mpd", ignoreCase = true)
                 val source = when {
-                    isHls -> hlsFactory.createMediaSource(videoItem)
+                    isHls -> {
+                        val hlsItem = MediaItem.Builder()
+                            .setMediaId(video.id)
+                            .setUri(Uri.parse(streamData.videoUrl))
+                            .setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8)
+                            .setMediaMetadata(metadata)
+                            .build()
+                        hlsFactory.createMediaSource(hlsItem)
+                    }
                     isDash -> adaptiveFactory.createMediaSource(videoItem)
                     else -> progressiveFactory.createMediaSource(videoItem)
                 }
@@ -166,7 +174,11 @@ class Media3PlayerEngine(
             }
 
             exoPlayer.prepare()
-            exoPlayer.playWhenReady = autoPlay
+            if (autoPlay) {
+                exoPlayer.playWhenReady = true
+            } else {
+                exoPlayer.playWhenReady = false
+            }
             emitSnapshot()
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to load stream for videoId=${video.id}", t)

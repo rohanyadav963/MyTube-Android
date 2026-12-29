@@ -83,12 +83,12 @@ fun HomeScreen(
         }
     }
 
-    // Trigger infinite scroll pagination when within 4 items of the bottom.
+    // Trigger infinite scroll pagination when within 3 items of the bottom.
     val shouldLoadMore = remember {
         androidx.compose.runtime.derivedStateOf {
             val total = listState.layoutInfo.totalItemsCount
             val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            total > 4 && lastVisible >= total - 4
+            total > 3 && lastVisible >= total - 3
         }
     }
     LaunchedEffect(shouldLoadMore.value, uiState.videos.size) {

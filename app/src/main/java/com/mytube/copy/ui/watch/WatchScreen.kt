@@ -87,6 +87,9 @@ fun WatchScreen(
     onRelatedVideoClick: (VideoItem) -> Unit,
     onToggleRelatedWatchLater: (VideoItem) -> Unit,
     onHideVideo: (String) -> Unit,
+    isLoadingMoreRelated: Boolean = false,
+    canLoadMoreRelated: Boolean = true,
+    onLoadMoreRelated: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val listState = rememberLazyListState()
@@ -97,6 +100,19 @@ fun WatchScreen(
 
     LaunchedEffect(video.id) {
         listState.scrollToItem(0)
+    }
+
+    val shouldLoadMoreRelated = remember {
+        androidx.compose.runtime.derivedStateOf {
+            val total = listState.layoutInfo.totalItemsCount
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            total > 5 && lastVisible >= total - 3
+        }
+    }
+    LaunchedEffect(shouldLoadMoreRelated.value, relatedVideos.size, video.id) {
+        if (shouldLoadMoreRelated.value && relatedVideos.isNotEmpty() && canLoadMoreRelated && !isLoadingMoreRelated) {
+            onLoadMoreRelated()
+        }
     }
 
     val effectiveLikeCount = video.likeCount + if (isLiked) 1L else 0L
@@ -389,6 +405,23 @@ fun WatchScreen(
                 onNotInterested = { onHideVideo(related.id) },
                 modifier = Modifier.animateItem()
             )
+        }
+
+        if (isLoadingMoreRelated) {
+            item(key = "related_load_more_spinner") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 18.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    androidx.compose.material3.CircularProgressIndicator(
+                        color = com.mytube.copy.ui.theme.YtAccentRed,
+                        strokeWidth = 2.5.dp,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+            }
         }
     }
 }

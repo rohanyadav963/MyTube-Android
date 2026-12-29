@@ -211,6 +211,8 @@ class PlayerViewModel private constructor(
                 durationMs = video.durationMs,
                 isTempFastSpeed = false,
                 canPlayPrevious = historyStack.isNotEmpty(),
+                isLoadingMoreRelated = false,
+                canLoadMoreRelated = true,
                 errorMessage = null
             )
         }
@@ -324,6 +326,31 @@ class PlayerViewModel private constructor(
     fun playNext() {
         val next = _uiState.value.relatedVideos.firstOrNull() ?: return
         playVideo(next, pushToBackStack = true)
+    }
+
+    fun loadMoreRelatedVideos() {
+        val state = _uiState.value
+        val videoId = state.currentVideo?.id ?: return
+        if (state.isLoadingMoreRelated || !state.canLoadMoreRelated) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingMoreRelated = true) }
+            try {
+                val existingIds = _uiState.value.relatedVideos.mapTo(HashSet()) { it.id }
+                existingIds.add(videoId)
+                val added = repository.loadMoreRelatedVideos(videoId)
+                    .filterNot { it.id in existingIds }
+                _uiState.update { current ->
+                    if (current.currentVideo?.id != videoId) current
+                    else current.copy(
+                        isLoadingMoreRelated = false,
+                        canLoadMoreRelated = added.isNotEmpty(),
+                        relatedVideos = current.relatedVideos + added
+                    )
+                }
+            } catch (_: Throwable) {
+                _uiState.update { it.copy(isLoadingMoreRelated = false, canLoadMoreRelated = false) }
+            }
+        }
     }
 
     fun playPrevious() {

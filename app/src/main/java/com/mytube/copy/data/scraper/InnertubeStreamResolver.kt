@@ -18,11 +18,11 @@ import javax.inject.Singleton
  * Multi-client YouTube Innertube `/youtubei/v1/player` resolver using PO-Token-free client
  * contexts so Media3 ExoPlayer streams full videos past the 4-5 second web SABR/403 cutoff.
  *
- * Priority order:
- * 1. [ANDROID_VR] (`1.60.19`, Oculus Quest 3) — direct H.264/AVC1 MP4 + AAC MP4 + muxed 360p.
- * 2. [IOS] (`20.10.4`, iPhone16,2) — native HLS (`hlsManifestUrl` `.m3u8`) + direct MP4.
- * 3. [ANDROID] (`20.10.38`, Android 14) — direct H.264/AAC MP4 fallback.
- * 4. [TVHTML5_SIMPLY_EMBEDDED_PLAYER] (`2.0`) — age/embed-restricted music track fallback.
+ * Priority order (v2.0.6 un-throttled HLS first):
+ * 1. [IOS] (`20.10.4`, iPhone16,2) — native un-throttled HLS (`hlsManifestUrl` `.m3u8`, zero `n`-throttle!).
+ * 2. [TVHTML5_SIMPLY_EMBEDDED_PLAYER] (`2.0`) — age/embed-restricted music track fallback.
+ * 3. [ANDROID_VR] (`1.60.19`, Oculus Quest 3) — direct H.264/AVC1 MP4 + AAC MP4 + muxed 360p fallback.
+ * 4. [ANDROID] (`20.10.38`, Android 14) — direct H.264/AAC MP4 fallback.
  */
 @Singleton
 class InnertubeStreamResolver @Inject constructor(
@@ -300,8 +300,8 @@ class InnertubeStreamResolver @Inject constructor(
         )
 
         val DEFAULT_CLIENTS: List<ClientSpec> = listOf(
-            ANDROID_VR_CLIENT,
             IOS_CLIENT,
+            ANDROID_VR_CLIENT,
             ANDROID_CLIENT,
             TV_EMBEDDED_CLIENT
         )
