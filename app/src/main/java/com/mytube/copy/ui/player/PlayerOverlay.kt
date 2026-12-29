@@ -231,14 +231,14 @@ fun PlayerOverlay(
         val isFullscreen = uiState.isFullscreen && uiState.playerState == PlayerState.EXPANDED
         val topInset = if (isFullscreen) 0.dp else statusBarTop
 
-        // Adaptive portrait height respecting 16:9 / 4:3 / classic ratios without cropping
+        // Adaptive portrait height respecting 16:9 / 4:3 / classic ratios with 200dp minimum
         val portraitVideoHeightDp = with(density) {
             PlayerGeometryMath.computeAdaptivePortraitHeight(
                 screenWidth = screenWidthPx,
                 screenHeight = screenHeightPx,
                 videoAspectRatio = uiState.videoAspectRatio
             ).toDp()
-        }
+        }.coerceAtLeast(200.dp)
         val expandedVideoHeightDp = if (isFullscreen) screenHeightDp else portraitVideoHeightDp
 
         if (uiState.playerState == PlayerState.EXPANDED) {

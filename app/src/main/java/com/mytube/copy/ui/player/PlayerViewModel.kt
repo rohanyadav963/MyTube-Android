@@ -70,6 +70,8 @@ class PlayerViewModel private constructor(
     private var recoveryJob: Job? = null
     private var watchdogJob: Job? = null
     private var lastSavedProgressMs = -1L
+    private var lastKnownPositionMs = 0L
+    private var lastRefreshPositionMs = -1L
     private var streamRecoveryAttempts = 0
 
     init {
@@ -90,6 +92,17 @@ class PlayerViewModel private constructor(
 
         playerEngine.setListener { event ->
             if (_uiState.value.useIFrameFallback) return@setListener
+            if (event.currentPositionMs > 0L) {
+                lastKnownPositionMs = event.currentPositionMs
+                // Reset recovery budget once playback flows smoothly for 15s after a refresh
+                // so 2–3+ hour lectures/podcasts can refresh expired URLs unlimited times.
+                if (lastRefreshPositionMs >= 0L &&
+                    event.currentPositionMs >= lastRefreshPositionMs + RECOVERY_RESET_ADVANCE_MS
+                ) {
+                    streamRecoveryAttempts = 0
+                    lastRefreshPositionMs = -1L
+                }
+            }
             _uiState.update { state ->
                 state.copy(
                     isPlaying = event.isPlaying,
@@ -101,8 +114,14 @@ class PlayerViewModel private constructor(
                     errorMessage = event.errorMessage
                 )
             }
-            if (event.isPlaying || event.currentPositionMs > 500L) {
+            if (event.isPlaying && event.currentPositionMs > 500L) {
                 watchdogJob?.cancel()
+            } else if (event.isBuffering && _uiState.value.currentVideo != null) {
+                val videoId = _uiState.value.currentVideo!!.id
+                startPlaybackWatchdog(
+                    videoId = videoId,
+                    isMidPlayback = lastKnownPositionMs > 500L
+                )
             }
             if (event.isHttp403 || event.isPlaybackError) {
                 recoverExpiredStream(preferMuxedFallback = !event.isHttp403)
@@ -120,17 +139,25 @@ class PlayerViewModel private constructor(
         }
     }
 
-    private fun startPlaybackWatchdog(videoId: String) {
+    private fun startPlaybackWatchdog(videoId: String, isMidPlayback: Boolean = false) {
         watchdogJob?.cancel()
+        val timeoutMs = if (isMidPlayback) MID_PLAYBACK_STALL_TIMEOUT_MS else IFRAME_WATCHDOG_TIMEOUT_MS
         watchdogJob = viewModelScope.launch {
-            delay(IFRAME_WATCHDOG_TIMEOUT_MS)
+            val startPos = lastKnownPositionMs
+            delay(timeoutMs)
             val state = _uiState.value
+            val stuckAtSameSpot = state.currentPositionMs <= startPos + 250L
             if (state.currentVideo?.id == videoId &&
                 !state.useIFrameFallback &&
                 !state.isPlaying &&
-                state.currentPositionMs <= 500L
+                stuckAtSameSpot
             ) {
-                activateIFrameFallback()
+                if (isMidPlayback && streamRecoveryAttempts < MAX_STREAM_RECOVERY_ATTEMPTS) {
+                    // Refresh expired stream seamlessly mid-lecture without switching away from ExoPlayer
+                    recoverExpiredStream(preferMuxedFallback = false)
+                } else {
+                    activateIFrameFallback()
+                }
             }
         }
     }
@@ -143,7 +170,10 @@ class PlayerViewModel private constructor(
         _uiState.update {
             it.copy(
                 useIFrameFallback = true,
-                isBuffering = false,
+                // Keep isBuffering=true until IFrame reports PLAYING so YouTubePlayerView doesn't auto-pause
+                isBuffering = true,
+                isPlaying = false,
+                currentPositionMs = lastKnownPositionMs.coerceAtLeast(it.currentPositionMs),
                 errorMessage = null
             )
         }
@@ -166,7 +196,9 @@ class PlayerViewModel private constructor(
     }
 
     fun onIFrameProgressChanged(positionMs: Long) {
-        _uiState.update { it.copy(currentPositionMs = positionMs.coerceAtLeast(0L)) }
+        val clamped = positionMs.coerceAtLeast(0L)
+        if (clamped > 0L) lastKnownPositionMs = clamped
+        _uiState.update { it.copy(currentPositionMs = clamped) }
         persistCurrentProgress(force = false)
     }
 
@@ -179,7 +211,8 @@ class PlayerViewModel private constructor(
     private fun recoverExpiredStream(preferMuxedFallback: Boolean) {
         val video = _uiState.value.currentVideo ?: return
         val currentStream = _uiState.value.streamData
-        val resumeMs = _uiState.value.currentPositionMs.takeIf { it > 0L }
+        val resumeMs = lastKnownPositionMs.takeIf { it > 0L }
+            ?: _uiState.value.currentPositionMs.takeIf { it > 0L }
             ?: libraryStore.getLastPlaybackPositionMs(video.id)
 
         // Instant muxed MP4 fallback when separate merged video+audio fails on codec mismatch.
@@ -202,15 +235,46 @@ class PlayerViewModel private constructor(
                 )
             }
             playerEngine.load(video, fallbackStream, autoPlay = true)
-            startPlaybackWatchdog(video.id)
             if (!video.isLive && resumeMs > 1_000L) {
                 playerEngine.seekTo(resumeMs)
+            }
+            startPlaybackWatchdog(video.id, isMidPlayback = resumeMs > 500L)
+            return
+        }
+
+        // Seamless mid-playback NewPipe stream refresh for expired googlevideo.com URLs (403 / 5-min expiry).
+        if (streamRecoveryAttempts < MAX_STREAM_RECOVERY_ATTEMPTS) {
+            streamRecoveryAttempts++
+            lastRefreshPositionMs = resumeMs
+            recoveryJob?.cancel()
+            recoveryJob = viewModelScope.launch {
+                _uiState.update { it.copy(isBuffering = true, errorMessage = null) }
+                try {
+                    val freshStream = repository.getStreamData(video.id)
+                    if (freshStream.useIFrameFallback) {
+                        activateIFrameFallback()
+                        return@launch
+                    }
+                    _uiState.update {
+                        it.copy(
+                            streamData = freshStream,
+                            useIFrameFallback = false,
+                            errorMessage = null
+                        )
+                    }
+                    playerEngine.load(video, freshStream, autoPlay = true)
+                    if (!video.isLive && resumeMs > 1_000L) {
+                        playerEngine.seekTo(resumeMs)
+                    }
+                    startPlaybackWatchdog(video.id, isMidPlayback = resumeMs > 500L)
+                } catch (_: Throwable) {
+                    activateIFrameFallback()
+                }
             }
             return
         }
 
-        // Immediately switch to official android-youtube-player IFrame fallback on any
-        // PlaybackException / HTTP 403 so restricted tracks start playing with zero hangs.
+        // Exhausted fast refresh attempts — switch seamlessly to YouTubePlayerView IFrame fallback.
         activateIFrameFallback()
     }
 
@@ -237,12 +301,17 @@ class PlayerViewModel private constructor(
         }
 
         lastSavedProgressMs = -1L
+        lastKnownPositionMs = 0L
+        lastRefreshPositionMs = -1L
         streamRecoveryAttempts = 0
         loadJob?.cancel()
         progressJob?.cancel()
         recoveryJob?.cancel()
         watchdogJob?.cancel()
         val resumeMs = libraryStore.getLastPlaybackPositionMs(video.id)
+        if (!video.isLive && resumeMs > 5_000L) {
+            lastKnownPositionMs = resumeMs
+        }
         libraryStore.recordWatched(video)
 
         _uiState.update {
@@ -612,7 +681,9 @@ class PlayerViewModel private constructor(
     }
 
     companion object {
-        const val MAX_STREAM_RECOVERY_ATTEMPTS = 0
+        const val MAX_STREAM_RECOVERY_ATTEMPTS = 2
         const val IFRAME_WATCHDOG_TIMEOUT_MS = 1_800L
+        const val MID_PLAYBACK_STALL_TIMEOUT_MS = 4_500L
+        const val RECOVERY_RESET_ADVANCE_MS = 15_000L
     }
 }

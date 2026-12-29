@@ -43,6 +43,7 @@ class OkHttpDownloaderImpl(
 
         client.newCall(okRequest).execute().use { response ->
             if (response.code == 429) {
+                runCatching { client.connectionPool.evictAll() }
                 throw ReCaptchaException("reCaptcha Challenge requested", url)
             }
             val bodyString = response.body?.string()

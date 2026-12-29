@@ -156,17 +156,40 @@ class PlayerViewModelTest {
     }
 
     @Test
-    fun `http 403 error falls back immediately to IFrame player`() = runTest(testDispatcher) {
+    fun `mid-playback 403 refreshes stream at lastKnownPositionMs and resets retry budget after advancing`() = runTest(testDispatcher) {
         val video = repository.getHomeFeed(FeedCategory.ALL).first()
         viewModel.playVideo(video)
-        testDispatcher.scheduler.advanceTimeBy(1_000)
+        testDispatcher.scheduler.advanceTimeBy(500)
         testDispatcher.scheduler.runCurrent()
 
         assertEquals(1, fakeEngine.loadCount)
+        fakeEngine.seekTo(300_000L) // 5 minutes into lecture
         fakeEngine.emitHttp403()
+        testDispatcher.scheduler.advanceTimeBy(500)
+        testDispatcher.scheduler.runCurrent()
+
+        // Must re-extract fresh stream and seek straight back to 5:00 without switching UI
+        assertEquals(2, fakeEngine.loadCount)
+        assertEquals(300_000L, fakeEngine.lastSeekMs)
+        assertFalse(viewModel.uiState.value.useIFrameFallback)
+
+        // Advance playback by 20s -> resets recovery budget for unlimited watch time
+        fakeEngine.seekTo(320_000L)
+        fakeEngine.emitHttp403()
+        testDispatcher.scheduler.advanceTimeBy(500)
+        testDispatcher.scheduler.runCurrent()
+        assertEquals(3, fakeEngine.loadCount)
+        assertEquals(320_000L, fakeEngine.lastSeekMs)
+        assertFalse(viewModel.uiState.value.useIFrameFallback)
+
+        // Two consecutive failures without advancing fall back cleanly to YouTubePlayerView
+        fakeEngine.emitHttp403()
+        testDispatcher.scheduler.advanceTimeBy(500)
+        testDispatcher.scheduler.runCurrent()
+        fakeEngine.emitHttp403()
+        testDispatcher.scheduler.advanceTimeBy(500)
         testDispatcher.scheduler.runCurrent()
         assertTrue(viewModel.uiState.value.useIFrameFallback)
-        assertTrue(fakeEngine.stopped)
         viewModel.dismiss()
     }
 
@@ -178,14 +201,18 @@ class PlayerViewModelTest {
         testDispatcher.scheduler.runCurrent()
         assertEquals(PlayerState.EXPANDED, viewModel.uiState.value.playerState)
 
-        // Force fallback then dismiss completely
-        fakeEngine.emitHttp403()
-        testDispatcher.scheduler.runCurrent()
+        // Exhaust refresh attempts to trigger fallback, then dismiss completely
+        repeat(PlayerViewModel.MAX_STREAM_RECOVERY_ATTEMPTS + 1) {
+            fakeEngine.emitHttp403()
+            testDispatcher.scheduler.advanceTimeBy(500)
+            testDispatcher.scheduler.runCurrent()
+        }
         assertTrue(viewModel.uiState.value.useIFrameFallback)
         viewModel.dismiss()
         assertEquals(PlayerState.HIDDEN, viewModel.uiState.value.playerState)
 
         // Tapping the EXACT same video card must re-open EXPANDED with clean reset state
+        val loadsBeforeReopen = fakeEngine.loadCount
         viewModel.playVideo(video)
         testDispatcher.scheduler.advanceTimeBy(500)
         testDispatcher.scheduler.runCurrent()
@@ -193,7 +220,7 @@ class PlayerViewModelTest {
         assertEquals(video.id, viewModel.uiState.value.currentVideo?.id)
         assertFalse(viewModel.uiState.value.useIFrameFallback)
         assertNull(viewModel.uiState.value.errorMessage)
-        assertEquals(2, fakeEngine.loadCount)
+        assertEquals(loadsBeforeReopen + 1, fakeEngine.loadCount)
         viewModel.dismiss()
     }
 

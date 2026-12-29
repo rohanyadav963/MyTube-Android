@@ -21,7 +21,7 @@ import com.mytube.copy.data.local.entity.WatchHistoryEntity
         SubscribedChannelEntity::class,
         SearchHistoryEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class MyTubeDatabase : RoomDatabase() {

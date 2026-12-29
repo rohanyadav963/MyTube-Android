@@ -7,40 +7,45 @@ import com.mytube.copy.domain.model.StreamData
 import com.mytube.copy.domain.model.VideoItem
 import com.mytube.copy.domain.repository.YouTubeRepository
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.schabi.newpipe.extractor.InfoItem
 import org.schabi.newpipe.extractor.Page
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.channel.ChannelInfoItem
 import org.schabi.newpipe.extractor.comments.CommentsInfoItem
+import org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException
+import org.schabi.newpipe.extractor.exceptions.ExtractionException
 import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
+import org.schabi.newpipe.extractor.stream.StreamType
 import org.schabi.newpipe.extractor.stream.VideoStream
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.random.Random
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Primary remote data source backed by [ServiceList.YouTube] from `NewPipeExtractor`.
- *
- * Key design goals:
- * - Zero hidden WebViews, zero custom JSON scrapers, and zero ad-blocking filter lists.
- * - Uses YouTube Kiosk (`Trending`) + `SearchExtractor` with [Page] continuation tokens for infinite scroll.
- * - Picks the highest-quality H.264/MP4 `videoOnlyStream` (up to 1080p) + best `m4a`/`mp4a` [AudioStream]
- *   for crisp native Media3 ExoPlayer playback (`MergingMediaSource`), keeping muxed MP4 as fallback.
- * - If extraction fails (e.g., restricted label music track), returns `StreamData(useIFrameFallback = true)`
- *   so the player cleanly switches to `android-youtube-player` (`YouTubePlayerView`).
+ * Curated `NewPipeExtractor` repository for MyTube v3.2.1:
+ * - Home Feed (`All`) merges and deterministically shuffles fresh videos across Tech, AI,
+ *   and Cybersecurity queries with per-query [Page] continuation tokens for infinite scroll.
+ * - Stream URLs are NEVER cached across sessions so expired `googlevideo.com` URLs can always
+ *   be freshly re-extracted mid-playback for unlimited continuous watch time.
+ * - Any extraction failure falls back cleanly to `android-youtube-player` (`useIFrameFallback = true`).
  */
 @Singleton
 class NewPipeYouTubeRepositoryImpl @Inject constructor() : YouTubeRepository {
 
     private val youtube = ServiceList.YouTube
 
-    private val homeNextPages = ConcurrentHashMap<String, Page>()
-    private val homeSources = ConcurrentHashMap<String, HomeFeedSource>()
+    // Multi-query continuation state per home category
+    private val homeQueryPages = ConcurrentHashMap<String, ConcurrentHashMap<String, Page>>()
+    private val homePageCounter = ConcurrentHashMap<String, Int>()
     private val seenHomeIds = ConcurrentHashMap<String, MutableSet<String>>()
 
     private val searchNextPages = ConcurrentHashMap<String, Page>()
@@ -50,67 +55,63 @@ class NewPipeYouTubeRepositoryImpl @Inject constructor() : YouTubeRepository {
     private val commentsCache = ConcurrentHashMap<String, List<CommentItem>>()
     private val discoveredChannels = ConcurrentHashMap<String, ChannelItem>()
 
-    private sealed interface HomeFeedSource {
-        data object Kiosk : HomeFeedSource
-        data class Search(val query: String) : HomeFeedSource
-    }
-
     override suspend fun getHomeFeed(category: String): List<VideoItem> = withContext(Dispatchers.IO) {
-        homeNextPages.remove(category)
+        val queries = queriesForCategory(category)
+        val pageMap = ConcurrentHashMap<String, Page>()
+        homeQueryPages[category] = pageMap
+        homePageCounter[category] = 0
         val seen = ConcurrentHashMap.newKeySet<String>()
         seenHomeIds[category] = seen
 
-        val useKiosk = category == FeedCategory.ALL || category == FeedCategory.RECENTLY_UPLOADED
-        if (useKiosk) {
-            val kioskResult = runCatching {
-                val extractor = youtube.kioskList.defaultKioskExtractor
-                extractor.fetchPage()
-                val page = extractor.initialPage
-                val items = page.items.mapNotNull { it.toVideoItemOrNull(category) }
-                    .filter { seen.add(it.id) }
-                if (items.isNotEmpty()) {
-                    homeSources[category] = HomeFeedSource.Kiosk
-                    page.nextPage?.let { homeNextPages[category] = it }
-                    recordChannels(page.items)
+        val buckets = coroutineScope {
+            queries.map { query ->
+                async {
+                    runCatching {
+                        val extractor = youtube.getSearchExtractor(query)
+                        extractor.fetchPage()
+                        val page = extractor.initialPage
+                        page.nextPage?.let { pageMap[query] = it }
+                        recordChannels(page.items)
+                        page.items.mapNotNull { it.toVideoItemOrNull(category) }
+                    }.getOrDefault(emptyList())
                 }
-                items
-            }.getOrDefault(emptyList())
-
-            if (kioskResult.isNotEmpty()) {
-                return@withContext kioskResult
-            }
+            }.awaitAll()
         }
 
-        val query = categoryToQuery(category)
-        val searchItems = runCatching {
-            val extractor = youtube.getSearchExtractor(query)
-            extractor.fetchPage()
-            val page = extractor.initialPage
-            homeSources[category] = HomeFeedSource.Search(query)
-            page.nextPage?.let { homeNextPages[category] = it }
-            recordChannels(page.items)
-            page.items.mapNotNull { it.toVideoItemOrNull(category) }
-                .filter { seen.add(it.id) }
-        }.getOrDefault(emptyList())
-
-        searchItems
+        val merged = mergeAndShuffleDeterministically(
+            buckets = buckets,
+            seed = curatedSeed(category, pageIndex = 0)
+        )
+        merged.filter { seen.add(it.id) }
     }
 
     override suspend fun loadMoreHomeFeed(category: String): List<VideoItem> = withContext(Dispatchers.IO) {
-        val nextPage = homeNextPages.remove(category) ?: return@withContext emptyList()
-        val source = homeSources[category] ?: return@withContext emptyList()
+        val pageMap = homeQueryPages[category] ?: return@withContext emptyList()
+        if (pageMap.isEmpty()) return@withContext emptyList()
         val seen = seenHomeIds.getOrPut(category) { ConcurrentHashMap.newKeySet() }
+        val nextIndex = (homePageCounter[category] ?: 0) + 1
+        homePageCounter[category] = nextIndex
 
-        runCatching {
-            val page = when (source) {
-                HomeFeedSource.Kiosk -> youtube.kioskList.defaultKioskExtractor.getPage(nextPage)
-                is HomeFeedSource.Search -> youtube.getSearchExtractor(source.query).getPage(nextPage)
-            }
-            page.nextPage?.let { homeNextPages[category] = it }
-            recordChannels(page.items)
-            page.items.mapNotNull { it.toVideoItemOrNull(category) }
-                .filter { seen.add(it.id) }
-        }.getOrDefault(emptyList())
+        val pendingQueries = pageMap.entries.toList()
+        val buckets = coroutineScope {
+            pendingQueries.map { (query, token) ->
+                async {
+                    pageMap.remove(query)
+                    runCatching {
+                        val page = youtube.getSearchExtractor(query).getPage(token)
+                        page.nextPage?.let { pageMap[query] = it }
+                        recordChannels(page.items)
+                        page.items.mapNotNull { it.toVideoItemOrNull(category) }
+                    }.getOrDefault(emptyList())
+                }
+            }.awaitAll()
+        }
+
+        val merged = mergeAndShuffleDeterministically(
+            buckets = buckets,
+            seed = curatedSeed(category, pageIndex = nextIndex)
+        )
+        merged.filter { seen.add(it.id) }
     }
 
     override suspend fun searchVideos(query: String): List<VideoItem> = withContext(Dispatchers.IO) {
@@ -180,6 +181,10 @@ class NewPipeYouTubeRepositoryImpl @Inject constructor() : YouTubeRepository {
         }.getOrDefault(emptyList())
     }
 
+    /**
+     * Always extracts fresh, uncached signed stream URLs so mid-playback `403` expiry
+     * recovery works reliably for 2–3+ hour lectures and podcasts.
+     */
     override suspend fun getStreamData(videoId: String): StreamData = withContext(Dispatchers.IO) {
         val url = watchUrl(videoId)
         try {
@@ -209,7 +214,6 @@ class NewPipeYouTubeRepositoryImpl @Inject constructor() : YouTubeRepository {
             val qualityLabels = buildQualityList(extractor.videoOnlyStreams + extractor.videoStreams)
 
             when {
-                // Best case: crisp 1080p/720p H.264/MP4 + m4a/mp4a via Media3 MergingMediaSource
                 bestVideoOnly != null && bestAudio != null -> StreamData(
                     videoId = videoId,
                     videoUrl = bestVideoOnly.content,
@@ -222,8 +226,6 @@ class NewPipeYouTubeRepositoryImpl @Inject constructor() : YouTubeRepository {
                     subscriberCount = subsText,
                     useIFrameFallback = false
                 )
-
-                // Progressive muxed MP4 fallback
                 bestMuxed != null -> StreamData(
                     videoId = videoId,
                     videoUrl = bestMuxed.content,
@@ -236,8 +238,6 @@ class NewPipeYouTubeRepositoryImpl @Inject constructor() : YouTubeRepository {
                     subscriberCount = subsText,
                     useIFrameFallback = false
                 )
-
-                // Native HLS fallback (e.g., live streams)
                 hlsUrl != null -> StreamData(
                     videoId = videoId,
                     videoUrl = hlsUrl,
@@ -249,8 +249,6 @@ class NewPipeYouTubeRepositoryImpl @Inject constructor() : YouTubeRepository {
                     subscriberCount = subsText,
                     useIFrameFallback = false
                 )
-
-                // No direct stream available — seamlessly hand off to official YouTube IFrame player
                 else -> StreamData(
                     videoId = videoId,
                     videoUrl = url,
@@ -260,28 +258,12 @@ class NewPipeYouTubeRepositoryImpl @Inject constructor() : YouTubeRepository {
                     useIFrameFallback = true
                 )
             }
-        } catch (_: org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException) {
-            StreamData(
-                videoId = videoId,
-                videoUrl = url,
-                relatedVideos = relatedCache[videoId].orEmpty(),
-                useIFrameFallback = true
-            )
-        } catch (_: org.schabi.newpipe.extractor.exceptions.ExtractionException) {
-            StreamData(
-                videoId = videoId,
-                videoUrl = url,
-                relatedVideos = relatedCache[videoId].orEmpty(),
-                useIFrameFallback = true
-            )
+        } catch (_: ContentNotAvailableException) {
+            StreamData(videoId = videoId, videoUrl = url, relatedVideos = relatedCache[videoId].orEmpty(), useIFrameFallback = true)
+        } catch (_: ExtractionException) {
+            StreamData(videoId = videoId, videoUrl = url, relatedVideos = relatedCache[videoId].orEmpty(), useIFrameFallback = true)
         } catch (_: Throwable) {
-            // Strict copyright/label restriction or extraction error: seamless IFrame player fallback
-            StreamData(
-                videoId = videoId,
-                videoUrl = url,
-                relatedVideos = relatedCache[videoId].orEmpty(),
-                useIFrameFallback = true
-            )
+            StreamData(videoId = videoId, videoUrl = url, relatedVideos = relatedCache[videoId].orEmpty(), useIFrameFallback = true)
         }
     }
 
@@ -294,7 +276,6 @@ class NewPipeYouTubeRepositoryImpl @Inject constructor() : YouTubeRepository {
                 stream.format?.suffix.equals("mp4", ignoreCase = true)
         }
         if (progressiveMp4.isEmpty()) return null
-        // Cap at 1080p for smooth mobile decoding and low RAM usage
         val under1080 = progressiveMp4.filter { it.height in 144..1080 }
         return (under1080.ifEmpty { progressiveMp4 }).maxByOrNull { it.height }
     }
@@ -306,8 +287,7 @@ class NewPipeYouTubeRepositoryImpl @Inject constructor() : YouTubeRepository {
                 stream.format?.suffix.equals("mp4", ignoreCase = true)
         }
         if (muxedMp4.isEmpty()) {
-            return streams.firstOrNull {
-                stream ->
+            return streams.firstOrNull { stream ->
                 stream.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP && !stream.content.isNullOrBlank()
             }
         }
@@ -341,7 +321,7 @@ class NewPipeYouTubeRepositoryImpl @Inject constructor() : YouTubeRepository {
         val thumb = stream.thumbnails.maxByOrNull { it.width }?.url
             ?: "https://i.ytimg.com/vi/$id/hq720.jpg"
         val avatar = stream.uploaderAvatars.maxByOrNull { it.height }?.url.orEmpty()
-        val isLive = stream.streamType == org.schabi.newpipe.extractor.stream.StreamType.LIVE_STREAM
+        val isLive = stream.streamType == StreamType.LIVE_STREAM
         val durationStr = if (isLive) "LIVE" else formatDuration(stream.duration)
         val channelName = stream.uploaderName?.takeIf { it.isNotBlank() } ?: "YouTube"
         val channelId = stream.uploaderUrl
@@ -418,20 +398,43 @@ class NewPipeYouTubeRepositoryImpl @Inject constructor() : YouTubeRepository {
         }
     }
 
-    private fun categoryToQuery(category: String): String = when (category) {
-        FeedCategory.ALL -> "official music video trending"
-        FeedCategory.TECH -> "technology review 2026"
-        FeedCategory.GAMING -> "gaming highlights gameplay"
-        FeedCategory.MUSIC -> "official music video hindi english"
-        FeedCategory.LIVE -> "live news music stream"
-        FeedCategory.PODCASTS -> "podcast full episode"
-        FeedCategory.RECENTLY_UPLOADED -> "new viral videos today"
-        FeedCategory.SUBSCRIPTIONS -> "trending subscriptions youtube"
-        else -> category
-    }
-
     companion object {
         fun watchUrl(videoId: String): String = "https://www.youtube.com/watch?v=$videoId"
+
+        fun queriesForCategory(category: String): List<String> = when (category) {
+            FeedCategory.ALL -> FeedCategory.curatedAllQueries
+            FeedCategory.AI_LLMS -> listOf("artificial intelligence LLM tutorial news")
+            FeedCategory.CYBERSECURITY -> listOf("cybersecurity ethical hacking tutorial")
+            FeedCategory.PROGRAMMING -> listOf("software engineering system design coding")
+            FeedCategory.TECH_NEWS -> listOf("tech news AI developer updates 2026")
+            FeedCategory.TECH_PODCASTS -> listOf("tech AI engineering podcast full episode")
+            FeedCategory.SUBSCRIPTIONS -> listOf("software engineering cybersecurity AI latest")
+            else -> listOf(category)
+        }
+
+        /**
+         * Deduplicates videos across curated topic buckets by `id` and shuffles
+         * deterministically so the feed stays balanced and reproducible per seed.
+         */
+        fun mergeAndShuffleDeterministically(
+            buckets: List<List<VideoItem>>,
+            seed: Long
+        ): List<VideoItem> {
+            val unique = LinkedHashMap<String, VideoItem>()
+            buckets.forEach { bucket ->
+                bucket.forEach { item ->
+                    if (item.id.isNotBlank()) {
+                        unique.putIfAbsent(item.id, item)
+                    }
+                }
+            }
+            return unique.values.toList().shuffled(Random(seed))
+        }
+
+        private fun curatedSeed(category: String, pageIndex: Int): Long {
+            val dayBucket = System.currentTimeMillis() / (1000L * 60L * 60L * 6L)
+            return category.hashCode().toLong() * 31L + pageIndex * 17L + dayBucket
+        }
 
         fun extractVideoId(url: String?): String? {
             if (url.isNullOrBlank()) return null

@@ -61,10 +61,10 @@ class CachingYouTubeRepositoryTest {
         val remote = FakeRemoteRepository(listOf(sampleVideo("vid_1", "Stable Title")))
         val repo = CachingYouTubeRepositoryImpl(remote, dao)
 
-        repo.refreshHomeFeed(FeedCategory.TECH)
+        repo.refreshHomeFeed(FeedCategory.AI_LLMS)
         assertEquals(1, dao.replaceCount)
 
-        repo.refreshHomeFeed(FeedCategory.TECH)
+        repo.refreshHomeFeed(FeedCategory.AI_LLMS)
         assertEquals(1, dao.replaceCount)
     }
 

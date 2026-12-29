@@ -1,8 +1,11 @@
 package com.mytube.copy
 
 import com.mytube.copy.data.repository.NewPipeYouTubeRepositoryImpl
+import com.mytube.copy.domain.model.FeedCategory
+import com.mytube.copy.domain.model.VideoItem
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NewPipeHelpersTest {
@@ -31,5 +34,31 @@ class NewPipeHelpersTest {
         assertEquals("14.2K views", NewPipeYouTubeRepositoryImpl.formatViews(14_200L, isLive = false))
         assertEquals("1.2M subscribers", NewPipeYouTubeRepositoryImpl.formatSubscriberCount(1_200_000L))
         assertEquals("", NewPipeYouTubeRepositoryImpl.formatSubscriberCount(-1L))
+    }
+
+    @Test
+    fun curatedCategories_andMergeShuffle_focusOnTechAiCybersecurity() {
+        assertEquals(
+            listOf("All", "AI & LLMs", "Cybersecurity", "Programming", "Tech News", "Tech Podcasts"),
+            FeedCategory.homeCategories
+        )
+        assertEquals(3, NewPipeYouTubeRepositoryImpl.queriesForCategory(FeedCategory.ALL).size)
+
+        val v1 = VideoItem("vid_1", "AI News", "", "10:00", "", "", "c1", "Ch1", "", "", false, false, "", 0L)
+        val v2 = VideoItem("vid_2", "Cybersecurity Lab", "", "15:00", "", "", "c2", "Ch2", "", "", false, false, "", 0L)
+        val v3 = VideoItem("vid_3", "System Design", "", "20:00", "", "", "c3", "Ch3", "", "", false, false, "", 0L)
+        val dup = v1.copy(title = "Duplicate AI News")
+
+        val mergedA = NewPipeYouTubeRepositoryImpl.mergeAndShuffleDeterministically(
+            listOf(listOf(v1, v2), listOf(dup, v3)),
+            seed = 42L
+        )
+        val mergedB = NewPipeYouTubeRepositoryImpl.mergeAndShuffleDeterministically(
+            listOf(listOf(v1, v2), listOf(dup, v3)),
+            seed = 42L
+        )
+        assertEquals(3, mergedA.size)
+        assertEquals(mergedA.map { it.id }, mergedB.map { it.id })
+        assertTrue(mergedA.any { it.id == "vid_2" })
     }
 }

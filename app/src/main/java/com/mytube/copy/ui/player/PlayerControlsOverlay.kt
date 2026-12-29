@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -271,16 +272,16 @@ fun PlayerControlsOverlay(
                 }
             }
 
-            // BOTTOM ROW: Timestamp pill (left) | Fullscreen circle (right) + edge-to-edge red seekbar
+            // BOTTOM ROW: Timestamp pill (left) | Fullscreen circle (right) + spaced red seekbar
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
             ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -351,7 +352,9 @@ fun PlayerControlsOverlay(
                     }
                 }
 
-                // Very bottom edge: Full-width YouTube Red (#FF0033) scrubbable seekbar with circular red thumb dot
+                Spacer(modifier = Modifier.height(4.dp))
+
+                // Full-width YouTube Red (#FF0033) scrubbable seekbar with circular red thumb dot
                 if (!video.isLive) {
                     YouTubeBottomSeekbar(
                         progress = displayedFraction,
@@ -376,6 +379,8 @@ fun PlayerControlsOverlay(
                             .background(YtLiveBadge)
                     )
                 }
+
+                Spacer(modifier = Modifier.height(8.dp))
             }
         }
     }
